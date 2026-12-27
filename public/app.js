@@ -119,7 +119,7 @@ function drawListings() {
   const empty = el('div', { class: 'empty' },
     el('h2', {}, nothingAdded ? 'Start with your first case' : reading ? 'Reading the lists' : 'All clear for now'),
     el('p', {}, nothingAdded ? 'Add its number once. From then on you see it here whenever it is listed.' : 'Your listings appear here with the court, item number and judges.'),
-    nothingAdded ? el('a', { class: 'button primary', href: '#/cases' }, 'Add a case') : null);
+    nothingAdded ? addButton() : null);
 
   return columns(cards.length ? cards : empty, [namesPanel(), listsPanel()]);
 }
@@ -169,31 +169,6 @@ function caseRow(m) {
     when ? el('span', { class: next ? 'tag' : 'tag quiet' }, when) : null));
 }
 
-function addCaseForm() {
-  const option = (c) => el('option', { value: c.id }, c.name);
-  const select = el('select', { name: 'court', required: true },
-    el('optgroup', { label: 'Cause lists' }, state.courts.filter((c) => c.causeList).map(option)),
-    el('optgroup', { label: 'Orders only for now' }, state.courts.filter((c) => !c.causeList).map(option)));
-  const hint = el('p', { class: 'hint' });
-  const explain = () => {
-    const c = court(select.value);
-    hint.textContent = c.causeList && c.orders ? 'Cause lists and orders.' : c.causeList ? 'Cause lists only for now.' : 'Orders only for now. Its cause list is not read yet.';
-  };
-  select.addEventListener('change', explain);
-  explain();
-  return form({}, [
-    el('label', {}, 'Court', select), hint,
-    input('Case number', { name: 'caseNumber', required: true, maxlength: 80, placeholder: 'W.P.(C) 1234/2026' }),
-    input('CNR, for orders (optional)', { name: 'cnr', maxlength: 40, placeholder: 'DLHC010123452026' }),
-    input('Client or short title (optional)', { name: 'title', maxlength: 200 }),
-    el('button', { class: 'primary' }, 'Add case'),
-  ], async (body) => {
-    const { id } = await call('POST', '/matters', body);
-    await load(true);
-    location.hash = `#/cases/${id}`;
-  });
-}
-
 function drawCases() {
   const active = activeMatters();
   const archived = state.matters.filter((m) => m.archived);
@@ -204,12 +179,114 @@ function drawCases() {
     const wanted = filter.value.toLowerCase();
     [...list.children].forEach((row) => { row.hidden = !row.textContent.toLowerCase().includes(wanted); });
   });
-  return columns([
+  return el('div', { class: 'stack' },
     active.length ? el('section', { class: 'panel', 'aria-label': 'Cases' }, active.length > 6 ? filter : null, list)
-      : el('div', { class: 'empty' }, el('h2', {}, 'No cases yet'), el('p', {}, 'Add your first one with its court and number.')),
-    archived.length ? el('details', { class: 'panel' }, el('summary', {}, `Archive (${archived.length})`), el('ul', { class: 'rows cases' }, archived.map(caseRow))) : null,
-  ], panel('Add a case', addCaseForm()));
+      : el('div', { class: 'empty' }, el('h2', {}, 'No cases yet'), el('p', {}, 'All you need is the court and the case number.'), addButton()),
+    archived.length ? el('details', { class: 'panel' }, el('summary', {}, `Archive (${archived.length})`), el('ul', { class: 'rows cases' }, archived.map(caseRow))) : null);
 }
+
+// --- Adding a case, a step at a time -----------------------------------------
+
+const addButton = () => el('button', { type: 'button', class: 'primary', onclick: addCase }, 'Add a case');
+const covers = (c) => (c.causeList && c.orders ? 'Cause lists and orders' : c.causeList ? 'Cause lists' : 'Orders only for now');
+
+function addCase() {
+  const dialog = $('add');
+  let draft = { court: '', caseNumber: '', cnr: '', title: '' };
+
+  /** Shows a step. `step` is 1 to 3, or 0 once the case is added. */
+  const show = (step, title, ...content) => {
+    dialog.replaceChildren(
+      el('div', { class: 'top' },
+        step ? el('p', { class: 'muted' }, `Step ${step} of 3`) : el('p', { class: 'muted' }, 'Done'),
+        el('button', { type: 'button', class: 'close', 'aria-label': 'Close', onclick: () => dialog.close() }, '×')),
+      el('div', { class: 'steps', 'aria-hidden': 'true' }, [1, 2, 3].map((n) => el('i', { class: !step || n <= step ? 'on' : '' }))),
+      el('h2', { id: 'add-title', tabindex: '-1' }, title), ...content);
+    // On a phone, focusing a field would cover the step with the keyboard.
+    const target = matchMedia('(pointer: coarse)').matches ? null : dialog.querySelector('input');
+    (target ?? $('add-title')).focus();
+  };
+  const chosen = () => el('p', { class: 'chosen' }, el('span', { class: 'tag' }, court(draft.court).name),
+    draft.caseNumber ? el('span', { class: 'tag' }, draft.caseNumber) : null);
+
+  function chooseCourt() {
+    const pick = (c) => { draft = { ...draft, court: c.id, cnr: c.orders ? draft.cnr : '' }; writeNumber(); };
+    const list = el('ul', { class: 'choices' }, state.courts.toSorted((a, b) => b.causeList - a.causeList).map((c) => el('li', {},
+      el('button', { type: 'button', class: c.id === draft.court ? 'on' : '', onclick: () => pick(c) },
+        el('span', { class: 'strong' }, c.name), el('span', { class: 'muted' }, covers(c))))));
+    const none = el('p', { class: 'muted', hidden: true }, 'No court by that name. District courts and tribunals are not covered yet.');
+    const find = el('input', { type: 'search', 'aria-label': 'Find your court', placeholder: 'Find your court', autocomplete: 'off' });
+    const rows = [...list.children];
+    find.addEventListener('input', () => {
+      const wanted = find.value.trim().toLowerCase();
+      rows.forEach((row) => { row.hidden = !row.textContent.toLowerCase().includes(wanted); });
+      none.hidden = rows.some((row) => !row.hidden);
+    });
+    find.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter') return;
+      event.preventDefault();
+      if (find.value.trim()) rows.find((row) => !row.hidden)?.querySelector('button').click();
+    });
+    show(1, 'Which court is it in?', find, list, none);
+  }
+
+  function writeNumber(problem) {
+    const step = form({}, [
+      input('Case number', { name: 'caseNumber', required: true, maxlength: 80, value: draft.caseNumber, placeholder: 'W.P.(C) 1234/2026', autocomplete: 'off' }),
+      el('p', { class: 'hint' }, 'The type, number and year, as printed on the court’s list.'),
+      el('div', { class: 'actions ends' }, el('button', { type: 'button', onclick: chooseCourt }, 'Back'), el('button', { class: 'primary' }, 'Continue')),
+    ], async (body) => {
+      if (!/[a-z].*\d\s*(\/|-|\bof\b)\s*(19|20)\d{2}\s*$/i.test(body.caseNumber)) throw new Error('Write the type, number and year, such as W.P.(C) 1234/2026.');
+      draft.caseNumber = body.caseNumber.trim();
+      writeDetails();
+    });
+    if (problem) Object.assign(step.querySelector('.error'), { textContent: problem, hidden: false });
+    draft = { ...draft, caseNumber: '' };
+    show(2, 'What is the case number?', chosen(), step);
+  }
+
+  function writeDetails() {
+    const step = form({}, [
+      input('Client or short title (optional)', { name: 'title', maxlength: 200, value: draft.title, autocomplete: 'off' }),
+      court(draft.court).orders ? input('CNR (optional)', { name: 'cnr', maxlength: 40, value: draft.cnr, placeholder: 'DLHC010123452026', autocomplete: 'off' }) : null,
+      court(draft.court).orders ? el('p', { class: 'hint' }, 'The court’s 16-character number for the case. Peshi needs it to get orders, and you can add it later.') : null,
+      el('div', { class: 'actions ends' }, el('button', { type: 'button', onclick: () => {
+        Object.assign(draft, Object.fromEntries(new FormData(step)));
+        writeNumber();
+      } }, 'Back'), el('button', { class: 'primary' }, 'Add case')),
+    ], async (body) => {
+      Object.assign(draft, body);
+      let id;
+      try {
+        ({ id } = await call('POST', '/matters', draft));
+      } catch (err) {
+        const aboutNumber = err.status === 409 || (err.status === 400 && !/CNR/.test(err.message));
+        if (!aboutNumber) throw err;
+        writeNumber(err.message);
+        return;
+      }
+      await load(true);
+      added(id);
+    });
+    show(3, 'Anything to add?', chosen(), step);
+  }
+
+  function added(id) {
+    const next = state.hearings.find((h) => h.matter_id === id);
+    const text = next ? `It is listed ${relativeDay(next.list_date)}: ${[roomName(next.court_room), `Item ${next.item_no}`].filter(Boolean).join(', ')}.`
+      : court(draft.court).causeList ? 'It is not on the lists read so far. Peshi checks twice a day and shows it here when it is.'
+        : 'This court’s cause list is not read yet. You can keep notes, a next date and orders in the case.';
+    show(0, 'Case added.', chosen(), el('p', {}, text),
+      el('div', { class: 'actions ends' },
+        el('button', { type: 'button', onclick: () => { draft = { court: '', caseNumber: '', cnr: '', title: '' }; chooseCourt(); } }, 'Add another'),
+        el('button', { type: 'button', class: 'primary', onclick: () => { dialog.close(); location.hash = `#/cases/${id}`; } }, 'Open case')));
+  }
+
+  dialog.addEventListener('close', () => { dialog.replaceChildren(); void route(); }, { once: true });
+  dialog.showModal();
+  chooseCourt();
+}
+$('add-case').addEventListener('click', addCase);
 
 // --- One case ----------------------------------------------------------------
 
@@ -406,6 +483,7 @@ async function route() {
     else a.removeAttribute('aria-current');
   });
   showProblem(null);
+  $('add-case').hidden = name === 'settings' || Boolean(id) || state.matters.length === 0;
   try {
     if (name === 'cases' && id) await drawCase(Number(id));
     else $('view').replaceChildren((views[name] ?? drawListings)());

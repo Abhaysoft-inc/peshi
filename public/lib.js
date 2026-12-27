@@ -28,7 +28,7 @@ export async function call(method, path, body) {
   }
   const data = await res.json().catch(() => null);
   if (res.status === 401 && !path.startsWith('/auth/')) location.assign('/signin');
-  if (!res.ok) throw new Error(data?.error ?? 'Something went wrong. Try again.');
+  if (!res.ok) throw Object.assign(new Error(data?.error ?? 'Something went wrong. Try again.'), { status: res.status });
   return data;
 }
 

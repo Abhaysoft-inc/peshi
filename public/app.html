@@ -17,7 +17,10 @@
       </div>
       <div class="wrap lead">
         <a id="back" href="#/cases" hidden>All cases</a>
-        <h1 id="headline" tabindex="-1">&nbsp;</h1>
+        <div class="title">
+          <h1 id="headline" tabindex="-1">&nbsp;</h1>
+          <button id="add-case" class="white" type="button" hidden>Add a case</button>
+        </div>
         <p id="subline">&nbsp;</p>
       </div>
     </header>
@@ -25,6 +28,7 @@
       <p id="problem" class="error" role="alert" hidden></p>
       <div id="view"></div>
     </main>
+    <dialog id="add" aria-labelledby="add-title"></dialog>
     <dialog id="ask" aria-labelledby="ask-title">
       <form method="dialog"><h2 id="ask-title"></h2><p id="ask-text"></p>
         <div class="actions"><button id="ask-yes" class="danger" value="yes"></button><button value="no" autofocus>Cancel</button></div></form>
