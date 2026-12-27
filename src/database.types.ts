@@ -1,5 +1,7 @@
 /** The database's shape. Keep it in step with supabase/migrations. */
 
+import type { FoundOrder } from './courts/ecourts.ts';
+
 export type Json = string | number | boolean | null | { [key: string]: Json | undefined } | Json[];
 
 type Table<Row, Insert, Update = Partial<Insert>> = { Row: Row; Insert: Insert; Update: Update; Relationships: [] };
@@ -21,7 +23,10 @@ type Order = {
 type CauseList = {
   id: number; court: string; list_date: string; title: string; url: string; hash: string; entry_count: number; fetched_at: string;
 };
-type Reading = { court: string; slot: string; checked_at: string; error: string | null };
+type Reading = { court: string; slot: string; checked_at: string | null; error: string | null; started_at: string | null };
+type OrderSearch = {
+  user_id: string; id: string; matter_id: number; cnr: string; cookies: Record<string, string>; orders: FoundOrder[]; expires_at: string;
+};
 
 export type Database = {
   public: {
@@ -35,7 +40,8 @@ export type Database = {
       orders: Table<Order, Partial<Order> & Pick<Order, 'matter_id' | 'path' | 'hash'>>;
       listings: Table<Listing, Partial<Listing>>;
       cause_lists: Table<CauseList, Partial<CauseList>>;
-      readings: Table<Reading, Partial<Reading> & Pick<Reading, 'court' | 'checked_at'>>;
+      readings: Table<Reading, Partial<Reading> & Pick<Reading, 'court'>>;
+      order_searches: Table<OrderSearch, Partial<OrderSearch> & Omit<OrderSearch, 'id' | 'orders'>>;
     };
     Views: Record<never, never>;
     Functions: {
@@ -49,6 +55,9 @@ export type Database = {
         Args: { p_court: string; p_date: string; p_title: string; p_url: string; p_hash: string; p_entries: Json };
         Returns: undefined;
       };
+      claim_reading: { Args: { p_court: string }; Returns: boolean };
+      count_try: { Args: { p_key: string; p_max: number; p_seconds: number }; Returns: boolean };
+      clean_up: { Args: { p_before: string }; Returns: undefined };
       pending_alerts: {
         Args: { p_from: string };
         Returns: { user_id: string; email: string; name: string; listings: Json }[];

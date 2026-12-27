@@ -65,16 +65,21 @@ ${detail.map((d) => `<div style="color:#4d4d4d">${escape(d)}</div>`).join('\n')}
   };
 }
 
-/** Sends what is waiting and marks it sent. Returns how many people could not be emailed. */
+/** Sends what is waiting, once. Returns how many people could not be emailed. */
 export async function sendAlerts(admin: Db, mailer: Mailer, baseUrl: string): Promise<number> {
   const waiting = must(await admin.rpc('pending_alerts', { p_from: istToday() }));
   let failed = 0;
   for (const person of waiting) {
-    const listings = person.listings as unknown as AlertListing[];
+    const all = person.listings as unknown as AlertListing[];
+    // Marked before sending, so another copy of the app does not send them too.
+    const mark = (ids: number[], at: string | null) => admin.from('listings').update({ notified_at: at }).in('id', ids);
+    const mine = new Set(must(await mark(all.map((l) => l.id), new Date().toISOString()).is('notified_at', null).select('id')).map((l) => l.id));
+    const listings = all.filter((l) => mine.has(l.id));
+    if (listings.length === 0) continue;
     try {
       await mailer.send(alertMail(person.email, person.name, listings, baseUrl));
-      ok(await admin.from('listings').update({ notified_at: new Date().toISOString() }).in('id', listings.map((l) => l.id)));
     } catch (err) {
+      ok(await mark([...mine], null));
       failed++;
       console.error('An alert could not be sent', err);
     }

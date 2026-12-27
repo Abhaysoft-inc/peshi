@@ -2,7 +2,7 @@
 
 Peshi (पेशी, a court hearing) tells advocates when they are on a court's list, and keeps their orders.
 
-- **Listings:** reads each court's cause lists at 07:00 and 19:30 IST and matches them to people's case numbers and names. One email per new listing, and again if the item or court changes.
+- **Listings:** reads each court's cause lists every morning and evening and matches them to people's case numbers and names. One email per new listing, and again if the item or court changes.
 - **Orders:** shows the captcha of the High Courts portal (hcservices.ecourts.gov.in), the person types it, and Peshi lists the orders to open or save. It needs the case's CNR.
 - **Cases:** notes, a next date, saved orders and every past listing. An archive for finished ones.
 - **Calendar:** a private link to subscribe to from any calendar app.
@@ -28,12 +28,19 @@ Needs Node.js 24.22 or newer and a Supabase project.
 
 ## Put it online
 
-It is one long-running process, not serverless: it reads the lists on a schedule. **Run exactly one copy**, or people get each email twice.
+**On Vercel:** `vercel.json` has the settings. The app runs as one function in Mumbai, and Vercel starts the readings.
 
-1. Build the `Dockerfile` on any host that keeps a container running, with HTTPS in front. Set the variables from `.env.example`, with `BASE_URL` as the public address.
-2. Set up a mail service. Give its details to Peshi (`SMTP_URL`, `MAIL_FROM`) for alerts, and to Supabase (Authentication, Emails, SMTP) for sign-up and password emails. Supabase's built-in sender only reaches the project's own team, a few emails an hour.
-3. In `supabase/config.jsonc`, change `site_url` and `additional_redirect_urls` to the public address, and uncomment `template`. Then `npx supabase config push --remote`.
-4. `/healthz` answers `ok` while the app is up.
+1. Set the variables from `.env.example` in the Vercel project, with `BASE_URL` as the public address and a random `CRON_SECRET`.
+2. `npx vercel deploy --prod`.
+
+On Vercel's free plan a reading starts at any time within its hour: 07:30 to 08:30 and 19:30 to 20:30 IST. A second one an hour later retries what failed. The free plan is for personal, non-commercial use.
+
+**Anywhere else:** build the `Dockerfile` on a host that keeps a container running, with HTTPS in front. It reads at 07:00 and 19:30 IST by itself. `/healthz` answers `ok` while it is up.
+
+**Either way:**
+
+1. In `supabase/config.jsonc`, change `site_url` and `additional_redirect_urls` to the public address. Then `npx supabase config push --remote`.
+2. Set up a mail service. Give its details to Peshi (`SMTP_URL`, `MAIL_FROM`) for alerts, and to Supabase (Authentication, Emails, SMTP) for sign-up and password emails. Supabase's built-in sender only reaches the project's own team, a few emails an hour. Then uncomment `template` in `supabase/config.jsonc` and push it again.
 
 The free Supabase plan pauses unused projects and has no backups. Use a paid plan for real users.
 

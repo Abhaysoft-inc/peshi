@@ -1,10 +1,30 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
-import { alertMail, type AlertListing } from '../src/alerts.ts';
+import { alertMail, sendAlerts, type AlertListing } from '../src/alerts.ts';
 import { calendarFeed } from '../src/calendar.ts';
 import { loadConfig } from '../src/config.ts';
-import { Limiter } from '../src/limiter.ts';
 import { OrderSearches } from '../src/orders.ts';
+import type { Db } from '../src/supabase.ts';
+
+/** Stands in for the order_searches table: one row per person. */
+function searchTable(): Db {
+  const rows: any[] = [];
+  return {
+    from: () => ({
+      select: () => ({ eq: async (k: string, v: unknown) => ({ data: structuredClone(rows.filter((r) => r[k] === v)), error: null }) }),
+      upsert: async (row: any) => {
+        rows.splice(0, rows.length, ...rows.filter((r) => r.user_id !== row.user_id), structuredClone(row));
+        return { error: null };
+      },
+      update: (change: object) => ({
+        eq: async (k: string, v: unknown) => {
+          for (const r of rows) if (r[k] === v) Object.assign(r, structuredClone(change));
+          return { error: null };
+        },
+      }),
+    }),
+  } as unknown as Db;
+}
 
 test('orders: shows the captcha, sends what was typed once, only for who asked', async (t: TestContext) => {
   const sent: { url: string; cookie: string | null; body: string }[] = [];
@@ -23,7 +43,8 @@ test('orders: shows the captcha, sends what was typed once, only for who asked',
   });
   const count = (part: string) => sent.filter((s) => s.url.includes(part)).length;
 
-  const searches = new OrderSearches();
+  const table = searchTable();
+  const searches = new OrderSearches(table);
   await assert.rejects(searches.start('asha', { id: 1, cnr: null }), /Add the CNR/);
   const { searchId, captcha } = await searches.start('asha', { id: 1, cnr: 'DLHC010000012026' });
   assert.match(captcha, /^data:image\/png;base64,/);
@@ -31,7 +52,8 @@ test('orders: shows the captcha, sends what was typed once, only for who asked',
 
   await assert.rejects(searches.submit(searchId, 'asha', 'wrong'), /did not accept/);
   assert.equal(count('index_qry'), 1);
-  assert.deepEqual(await searches.submit(searchId, 'asha', 'right'), [{ index: 0, date: '2021-08-05', number: '1', judge: '' }]);
+  // The next request may reach another copy of the app.
+  assert.deepEqual(await new OrderSearches(table).submit(searchId, 'asha', 'right'), [{ index: 0, date: '2021-08-05', number: '1', judge: '' }]);
   const search = sent.findLast((s) => s.url.includes('index_qry'))!;
   assert.equal(search.cookie, 'SESSID=abc');
   assert.match(search.body, /cino=DLHC010000012026/);
@@ -40,6 +62,8 @@ test('orders: shows the captcha, sends what was typed once, only for who asked',
   assert.equal(Buffer.from(await searches.pdf(searchId, 'asha', 0)).toString(), '%PDF-1.4 order');
   assert.equal(count('display_pdf'), 1);
   await assert.rejects(searches.pdf(searchId, 'mira', 0), /expired/);
+  await searches.start('asha', { id: 2, cnr: 'DLHC010000022026' });
+  await assert.rejects(searches.pdf(searchId, 'asha', 0), /expired/);
 });
 
 const listing = (over: Partial<AlertListing>): AlertListing => ({
@@ -69,18 +93,36 @@ test('the calendar feed escapes text and folds long lines', () => {
   assert.ok(feed.replaceAll('\r\n ', '').includes('न्यायालय '.repeat(20)));
 });
 
-test('the limiter refuses after its limit, then lets go', () => {
-  const limiter = new Limiter(2, 1000);
-  limiter.use('a', 0);
-  limiter.use('a', 1);
-  limiter.use('b', 1);
-  assert.throws(() => limiter.use('a', 2), /Too many tries/);
-  limiter.use('a', 1000);
-});
-
-test('settings: keys are required, and mail too once online', () => {
+test('settings: keys are required, and a sender once there is a mail service', () => {
   const keys = { SUPABASE_URL: 'https://x.supabase.co', SUPABASE_PUBLISHABLE_KEY: 'p', SUPABASE_SECRET_KEY: 's' };
   assert.throws(() => loadConfig({}), /SUPABASE_URL is not set/);
   assert.equal(loadConfig(keys).baseUrl, 'http://localhost:4310');
-  assert.throws(() => loadConfig({ ...keys, BASE_URL: 'https://peshi.example/' }), /SMTP_URL is not set/);
+  assert.throws(() => loadConfig({ ...keys, SMTP_URL: 'smtps://x' }), /MAIL_FROM is not set/);
+});
+
+test('an alert is marked before it is sent, and unmarked if sending fails', async () => {
+  const marks: [number[], string | null][] = [];
+  let free = [1, 2];
+  const admin = {
+    rpc: async () => ({ data: [{ user_id: 'u', email: 'a@example.com', name: '', listings: [listing({ id: 1 }), listing({ id: 2 })] }], error: null }),
+    from: () => ({
+      update: ({ notified_at }: { notified_at: string | null }) => ({
+        in: (_: string, ids: number[]) => {
+          marks.push([ids, notified_at]);
+          return { error: null, is: () => ({ select: async () => ({ data: free.map((id) => ({ id })), error: null }) }) };
+        },
+      }),
+    }),
+  } as unknown as Db;
+  const sent: string[] = [];
+  const mailer = { send: async (mail: { subject: string }) => void sent.push(mail.subject) };
+  free = [2]; // Another copy took the first.
+  assert.equal(await sendAlerts(admin, mailer, 'https://peshi.example'), 0);
+  assert.match(sent[0]!, /^1 matter listed/);
+  free = [];
+  await sendAlerts(admin, mailer, 'https://peshi.example');
+  assert.equal(sent.length, 1);
+  free = [1, 2];
+  assert.equal(await sendAlerts(admin, { send: async () => { throw new Error('mail is down (expected in this test)'); } }, 'https://peshi.example'), 1);
+  assert.deepEqual(marks.at(-1), [[1, 2], null]);
 });

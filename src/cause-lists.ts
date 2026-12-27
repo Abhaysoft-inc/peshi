@@ -51,14 +51,16 @@ async function readCourt(admin: Db, court: string): Promise<void> {
   if (problems.length > 0) throw new Error(`Some lists could not be read: ${problems.join('; ')}. Open them on the court’s page.`);
 }
 
-const reading = new Map<string, Promise<void>>();
-export const isReading = (court: string): boolean => reading.has(court);
+/** As in claim_reading(): a reading older than this has died. */
+const GIVE_UP_MS = 6 * 60_000;
 
-/** Reads a court now, or joins the reading already under way. Never throws; the outcome is recorded. */
-export function refresh(admin: Db, court: string): Promise<void> {
-  const running = reading.get(court);
-  if (running) return running;
-  const work = (async () => {
+export const isReading = (startedAt: string | null | undefined): boolean =>
+  !!startedAt && Date.now() - Date.parse(startedAt) < GIVE_UP_MS;
+
+/** Reads a court now, unless it is already being read. Never throws; the outcome is recorded. */
+export async function refresh(admin: Db, court: string): Promise<void> {
+  try {
+    if (!must(await admin.rpc('claim_reading', { p_court: court }))) return;
     const slot = latestSlot();
     let error: string | null = null;
     try {
@@ -67,20 +69,17 @@ export function refresh(admin: Db, court: string): Promise<void> {
       console.error(`${court}: reading failed`, err);
       error = err instanceof Error && !err.message.startsWith('Supabase') ? err.message : 'The lists could not be read.';
     }
-    try {
-      // Even a partly failed reading may have found something new for someone.
-      ok(await admin.rpc('save_listings', { p_from: istToday(), p_notified: false }));
-      // After a failure the slot stays as it was, so the court is tried again.
-      ok(await admin.from('readings').upsert({ court, checked_at: new Date().toISOString(), error, ...(error ? {} : { slot }) }));
-    } catch (err) {
-      console.error(`${court}: the outcome could not be saved`, err);
-    }
-  })().finally(() => reading.delete(court));
-  reading.set(court, work);
-  return work;
+    // Even a partly failed reading may have found something new for someone.
+    ok(await admin.rpc('save_listings', { p_from: istToday(), p_notified: false }));
+    // After a failure the slot stays as it was, so the court is tried again.
+    ok(await admin.from('readings').upsert({
+      court, checked_at: new Date().toISOString(), started_at: null, error, ...(error ? {} : { slot }),
+    }));
+  } catch (err) {
+    console.error(`${court}: the outcome could not be saved`, err);
+  }
 }
 
-const TICK_MS = 60_000;
 /** After a failure, how long before trying again. */
 const RETRY_MS = 15 * 60_000;
 
@@ -90,31 +89,31 @@ export async function dueCourts(admin: Db, now = new Date()): Promise<string[]> 
   const readings = new Map(must(await admin.from('readings').select('*')).map((r) => [r.court, r]));
   return Object.keys(SOURCES).filter((court) => {
     const last = readings.get(court);
-    if (!last) return true;
+    if (!last?.checked_at) return true;
     if (last.slot === slot) return false;
     return !last.error || now.getTime() - Date.parse(last.checked_at) >= RETRY_MS;
   });
 }
 
-/**
- * Keeps the lists current and sends alerts while the app runs, catching up on
- * a reading missed while it was stopped. Run one copy of the app: two would
- * each email people.
- */
+/** Reads the courts that are due, then sends one email per person for all of them. Returns how many emails failed. */
+export async function runSchedule(admin: Db, mailer: Mailer | null, baseUrl: string): Promise<number> {
+  ok(await admin.rpc('clean_up', { p_before: addDays(istToday(), -KEEP_DAYS) }));
+  await Promise.all((await dueCourts(admin)).map((court) => refresh(admin, court)));
+  return mailer ? sendAlerts(admin, mailer, baseUrl) : 0;
+}
+
+const TICK_MS = 60_000;
+
+/** For a copy that keeps running: checks every minute, so a reading missed while it was stopped is caught up on. */
 export function startSchedule(admin: Db, mailer: Mailer | null, baseUrl: string): void {
   let busy = false;
-  let alertsAfter = 0;
+  let mailAfter = 0;
   const tick = async () => {
     if (busy) return;
     busy = true;
     try {
-      ok(await admin.from('cause_lists').delete().lt('list_date', addDays(istToday(), -KEEP_DAYS)));
-      for (const court of await dueCourts(admin)) void refresh(admin, court);
-      // One email for all courts: wait until none is being read.
-      if (mailer && reading.size === 0 && Date.now() >= alertsAfter) {
-        const failed = await sendAlerts(admin, mailer, baseUrl);
-        if (failed > 0) alertsAfter = Date.now() + RETRY_MS;
-      }
+      const failed = await runSchedule(admin, Date.now() >= mailAfter ? mailer : null, baseUrl);
+      if (failed > 0) mailAfter = Date.now() + RETRY_MS;
     } catch (err) {
       console.error('Schedule', err);
     } finally {

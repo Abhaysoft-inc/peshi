@@ -14,6 +14,8 @@ export interface Config {
   mailFrom: string;
   /** When set, only people who have this code can sign up. */
   signupCode: string | null;
+  /** Vercel sends this when it starts the scheduled reading. */
+  cronSecret: string | null;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -25,8 +27,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const port = Number(env.PORT) || 4310;
   const baseUrl = new URL(env.BASE_URL?.trim() || `http://localhost:${port}`).origin;
   const smtpUrl = env.SMTP_URL?.trim() || null;
-  // Online, alerts that silently go nowhere would be worse than not starting.
-  if (baseUrl.startsWith('https:') && !smtpUrl) need('SMTP_URL');
   return {
     port,
     host: env.HOST?.trim() || '127.0.0.1',
@@ -37,5 +37,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     smtpUrl,
     mailFrom: smtpUrl ? need('MAIL_FROM') : '',
     signupCode: env.SIGNUP_CODE?.trim() || null,
+    cronSecret: env.CRON_SECRET?.trim() || null,
   };
 }

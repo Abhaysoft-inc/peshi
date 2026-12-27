@@ -81,8 +81,9 @@ test('no one sees or changes anyone else’s rows, and visitors see nothing', as
 test('the courts’ lists and the server’s functions are closed to people', async () => {
   await assert.rejects(as(ASHA, 'select * from entries'), /permission denied/);
   await assert.rejects(as(ASHA, 'select * from entry_keys'), /permission denied/);
-  await assert.rejects(as(ASHA, "insert into readings values ('X', '', now(), null)"), /permission denied/);
-  for (const call of [`match_hearings(null, '${FROM}')`, `save_listings('${FROM}', true)`, `pending_alerts('${FROM}')`, `store_cause_list('X', '${FROM}', '', '', '', '[]')`]) {
+  await assert.rejects(as(ASHA, "insert into readings (court) values ('X')"), /permission denied/);
+  for (const table of ['order_searches', 'tries']) await assert.rejects(as(ASHA, `select * from ${table}`), /permission denied/, table);
+  for (const call of ["claim_reading('X')", "count_try('k', 1, 1)", `clean_up('${FROM}')`, `match_hearings(null, '${FROM}')`, `save_listings('${FROM}', true)`, `pending_alerts('${FROM}')`, `store_cause_list('X', '${FROM}', '', '', '', '[]')`]) {
     await assert.rejects(as(ASHA, `select ${call}`), /permission denied/, call);
     await assert.rejects(as(null, `select ${call}`), /permission denied/, call);
   }
@@ -125,6 +126,29 @@ test('what is already listed when a case is added is kept without an email, and 
   assert.deepEqual((await db.query('select * from pending_alerts($1)', [FROM])).rows, []);
   await db.exec('delete from cause_lists');
   assert.deepEqual((await as(ASHA, 'select item_no from listings where matter_id = $1', [id])), [{ item_no: '7' }]);
+});
+
+test('a court is read by one copy of the app at a time, unless that copy died', async () => {
+  const claim = async () => (await db.query<any>("select claim_reading('DELHI_HC') as mine")).rows[0].mine;
+  assert.deepEqual([await claim(), await claim()], [true, false]);
+  await db.exec("update readings set started_at = null");
+  assert.deepEqual([await claim(), await claim()], [true, false]);
+  await db.exec("update readings set started_at = now() - interval '7 minutes'");
+  assert.equal(await claim(), true);
+});
+
+test('tries are refused after the limit, then let go; old rows are cleaned up', async () => {
+  const attempt = async (key: string) => (await db.query<any>('select count_try($1, 2, 60) as fine', [key])).rows[0].fine;
+  assert.deepEqual([await attempt('a'), await attempt('a'), await attempt('a'), await attempt('b')], [true, true, false, true]);
+  await db.exec("update tries set until = now() - interval '1 second' where key = 'a'");
+  assert.equal(await attempt('a'), true);
+
+  await store('DELHI_HC', 'https://x/old.pdf', [], '2026-12-20');
+  await store('DELHI_HC', 'https://x/new.pdf', []);
+  await db.exec("update tries set until = now() - interval '1 second' where key = 'b'");
+  await db.query('select clean_up($1)', ['2026-12-21']);
+  assert.deepEqual((await db.query<any>('select url from cause_lists')).rows.map((l) => l.url), ['https://x/new.pdf']);
+  assert.deepEqual((await db.query<any>('select key from tries')).rows.map((r) => r.key), ['a']);
 });
 
 test('deleting an account deletes everything in it', async () => {

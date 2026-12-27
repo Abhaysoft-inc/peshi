@@ -1,10 +1,14 @@
 /** The web app: pages, and a JSON API over Supabase and the courts. */
 
+import { timingSafeEqual } from 'node:crypto';
 import path from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { waitUntil } from '@vercel/functions';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import { calendarFeed, type CalendarEvent } from './calendar.ts';
 import { roomName } from './alerts.ts';
-import { isReading, refresh } from './cause-lists.ts';
+import { isReading, refresh, runSchedule } from './cause-lists.ts';
 import type { Config } from './config.ts';
 import { caseKeys, nameKey, normaliseCnr } from './courts/case-number.ts';
 import { COURTS, courtById, courtName } from './courts/courts.ts';
@@ -12,7 +16,8 @@ import { SOURCES } from './courts/sources.ts';
 import { addDays, istToday } from './dates.ts';
 import { UserError } from './errors.ts';
 import { Limiter } from './limiter.ts';
-import { deleteFiles, OrderSearches, savedOrder } from './orders.ts';
+import { createMailer } from './mail.ts';
+import { deleteFiles, OrderSearches, savedOrderLink } from './orders.ts';
 import { anonymousClient, must, ok, userClient, type Db } from './supabase.ts';
 
 const ROOT = path.join(import.meta.dirname, '..');
@@ -20,8 +25,6 @@ const ROOT = path.join(import.meta.dirname, '..');
 const REFRESH_GAP_MS = 10 * 60_000;
 const MIN_PASSWORD = 10;
 const HISTORY_ROWS = 200;
-
-const MINUTE = 60_000;
 
 const field = (body: unknown, name: string, max: number): string => {
   const value = (body as Record<string, unknown> | undefined)?.[name];
@@ -96,9 +99,16 @@ function authError(error: { code?: string; status?: number; message: string }): 
   }
 }
 
-const sendPdf = (res: Response, bytes: Uint8Array, name: string) => {
-  res.set({ 'content-type': 'application/pdf', 'content-disposition': `inline; filename="${name}"` }).send(Buffer.from(bytes));
-};
+/** In pieces: Vercel refuses a whole answer over 4.5 MB, and scanned orders can be larger. */
+async function sendPdf(res: Response, bytes: Uint8Array): Promise<void> {
+  res.set({ 'content-type': 'application/pdf', 'content-disposition': 'inline; filename="order.pdf"' });
+  await pipeline(Readable.from(pieces(bytes)), res);
+}
+function* pieces(bytes: Uint8Array, size = 256 * 1024): Generator<Buffer> {
+  for (let i = 0; i < bytes.length; i += size) yield Buffer.from(bytes.subarray(i, i + size));
+}
+
+const sameText = (a: string, b: string): boolean => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
 interface Signed {
   id: string;
@@ -106,7 +116,7 @@ interface Signed {
   db: Db;
 }
 
-export function createApp(config: Config, admin: Db, searches = new OrderSearches()): Express {
+export function createApp(config: Config, admin: Db, searches = new OrderSearches(admin)): Express {
   const app = express();
   app.disable('x-powered-by');
   // Online, one proxy in front handles HTTPS and says who is calling.
@@ -114,6 +124,13 @@ export function createApp(config: Config, admin: Db, searches = new OrderSearche
 
   app.get('/healthz', (_req, res) => {
     res.send('ok');
+  });
+
+  // Vercel's schedule calls this, at an address of its own: see vercel.json.
+  app.get('/api/cron', async (req, res) => {
+    if (!config.cronSecret || !sameText(req.headers.authorization ?? '', `Bearer ${config.cronSecret}`)) throw new UserError('Not found.', 404);
+    const failed = await runSchedule(admin, createMailer(config), config.baseUrl);
+    res.status(failed > 0 ? 500 : 200).json({ emailsFailed: failed });
   });
 
   // Requests that change something must come from Peshi's own pages.
@@ -170,11 +187,11 @@ export function createApp(config: Config, admin: Db, searches = new OrderSearche
 
   // --- Accounts ------------------------------------------------------------
 
-  const signInTries = new Limiter(10, 15 * MINUTE);
-  const addressTries = new Limiter(60, 15 * MINUTE);
-  const emailsAsked = new Limiter(3, 60 * MINUTE);
-  const portalVisits = new Limiter(40, 60 * MINUTE);
-  const additions = new Limiter(300, 60 * MINUTE);
+  const signInTries = new Limiter(admin, 'signin', 10, 15);
+  const addressTries = new Limiter(admin, 'address', 60, 15);
+  const emailsAsked = new Limiter(admin, 'email', 3, 60);
+  const portalVisits = new Limiter(admin, 'portal', 40, 60);
+  const additions = new Limiter(admin, 'add', 300, 60);
 
   app.get('/api/auth/options', (_req, res) => {
     res.json({ needsCode: config.signupCode !== null });
@@ -185,11 +202,11 @@ export function createApp(config: Config, admin: Db, searches = new OrderSearche
     const email = emailField(req.body);
     const password = newPassword(req.body);
     if (!name) throw new UserError('Write your name.');
-    addressTries.use(`${req.ip}`);
+    await addressTries.use(`${req.ip}`);
     if (config.signupCode !== null && field(req.body, 'code', 100) !== config.signupCode) {
       throw new UserError('That invite code is not right.', 403);
     }
-    emailsAsked.use(`signup ${email}`);
+    await emailsAsked.use(`signup ${email}`);
     // Supabase answers the same for an address that already has an account.
     const { error } = await userClient(config, req, res).auth.signUp({
       email, password, options: { data: { name }, emailRedirectTo: `${config.baseUrl}/confirm` },
@@ -200,8 +217,8 @@ export function createApp(config: Config, admin: Db, searches = new OrderSearche
 
   app.post('/api/auth/signin', async (req, res) => {
     const email = emailField(req.body);
-    addressTries.use(`${req.ip}`);
-    signInTries.use(`${req.ip} ${email}`);
+    await addressTries.use(`${req.ip}`);
+    await signInTries.use(`${req.ip} ${email}`);
     const { error } = await userClient(config, req, res).auth.signInWithPassword({ email, password: passwordField(req.body) });
     if (error) throw authError(error);
     res.status(204).end();
@@ -214,8 +231,8 @@ export function createApp(config: Config, admin: Db, searches = new OrderSearche
 
   app.post('/api/auth/forgot', async (req, res) => {
     const email = emailField(req.body);
-    addressTries.use(`${req.ip}`);
-    emailsAsked.use(`forgot ${email}`);
+    await addressTries.use(`${req.ip}`);
+    await emailsAsked.use(`forgot ${email}`);
     const { error } = await userClient(config, req, res).auth.resetPasswordForEmail(email, { redirectTo: `${config.baseUrl}/reset` });
     if (error) throw authError(error);
     res.status(204).end();
@@ -223,7 +240,7 @@ export function createApp(config: Config, admin: Db, searches = new OrderSearche
 
   /** Signs in from an emailed link: Peshi's own emails carry a token, Supabase's standard ones a code. */
   async function openLink(req: Request, res: Response, type: 'email' | 'recovery'): Promise<Db> {
-    addressTries.use(`${req.ip}`);
+    await addressTries.use(`${req.ip}`);
     const db = userClient(config, req, res);
     const token = field(req.body, 'token_hash', 500);
     const { error } = token
@@ -262,7 +279,7 @@ export function createApp(config: Config, admin: Db, searches = new OrderSearche
 
   /** Checks the current password without touching this session. */
   async function checkPassword(req: Request, who: Signed, name: string): Promise<void> {
-    signInTries.use(`${req.ip} ${who.email}`);
+    await signInTries.use(`${req.ip} ${who.email}`);
     const client = anonymousClient(config);
     const { error } = await client.auth.signInWithPassword({ email: who.email, password: passwordField(req.body, name) });
     if (error?.code === 'invalid_credentials') throw new UserError('Your current password is not right.', 403);
@@ -301,7 +318,7 @@ export function createApp(config: Config, admin: Db, searches = new OrderSearche
       db.from('advocate_names').select('name_key, name').order('name'),
       db.rpc('my_hearings', { p_from: today }),
       db.from('cause_lists').select('court, title, list_date, url, entry_count').gte('list_date', today).order('list_date').order('id'),
-      db.from('readings').select('court, checked_at, error'),
+      db.from('readings').select('court, checked_at, error, started_at'),
     ]);
     const me = must(profile);
     const read = new Map(must(readings).map((r) => [r.court, r]));
@@ -320,7 +337,7 @@ export function createApp(config: Config, admin: Db, searches = new OrderSearche
         court,
         name: courtName(court),
         page: source.page,
-        reading: isReading(court),
+        reading: isReading(read.get(court)?.started_at),
         checkedAt: read.get(court)?.checked_at ?? null,
         error: read.get(court)?.error ?? null,
         lists: current.filter((l) => l.court === court),
@@ -333,7 +350,7 @@ export function createApp(config: Config, admin: Db, searches = new OrderSearche
 
   app.post('/api/matters', async (req, res) => {
     const { id: userId, db } = await signedIn(req, res);
-    additions.use(userId);
+    await additions.use(userId);
     const court = courtById(field(req.body, 'court', 40));
     if (!court) throw new UserError('Choose a court.');
     const caseNumber = field(req.body, 'caseNumber', 80);
@@ -394,7 +411,7 @@ export function createApp(config: Config, admin: Db, searches = new OrderSearche
 
   app.post('/api/names', async (req, res) => {
     const { id: userId, db } = await signedIn(req, res);
-    additions.use(userId);
+    await additions.use(userId);
     const name = field(req.body, 'name', 120);
     const key = nameKey(name);
     if (key.length < 3) throw new UserError('Write the full name as courts print it, or a Supreme Court code such as AOR 1234.');
@@ -411,9 +428,9 @@ export function createApp(config: Config, admin: Db, searches = new OrderSearche
 
   app.post('/api/lists/refresh', async (req, res) => {
     const { db } = await signedIn(req, res);
-    const read = new Map(must(await db.from('readings').select('court, checked_at')).map((r) => [r.court, Date.parse(r.checked_at)]));
+    const read = new Map(must(await db.from('readings').select('court, checked_at')).map((r) => [r.court, Date.parse(r.checked_at ?? '') || 0]));
     const due = Object.keys(SOURCES).filter((court) => Date.now() - (read.get(court) ?? 0) >= REFRESH_GAP_MS);
-    for (const court of due) void refresh(admin, court);
+    for (const court of due) waitUntil(refresh(admin, court)); // Vercel would otherwise stop at the answer.
     res.status(202).json({ started: due.length > 0 });
   });
 
@@ -422,12 +439,12 @@ export function createApp(config: Config, admin: Db, searches = new OrderSearche
   app.post('/api/matters/:id/order-search', async (req, res) => {
     const { id: userId, db } = await signedIn(req, res);
     const matter = await findMatter(db, idParam(req, 'id'));
-    portalVisits.use(userId);
+    await portalVisits.use(userId);
     res.status(201).json(await searches.start(userId, matter));
   });
   app.post('/api/order-searches/:search/captcha', async (req, res) => {
     const { id: userId } = await signedIn(req, res);
-    portalVisits.use(userId);
+    await portalVisits.use(userId);
     res.json({ captcha: await searches.newCaptcha(req.params.search, userId) });
   });
   app.post('/api/order-searches/:search', async (req, res) => {
@@ -438,7 +455,7 @@ export function createApp(config: Config, admin: Db, searches = new OrderSearche
   });
   app.get('/api/order-searches/:search/:index/file', async (req, res) => {
     const { id: userId } = await signedIn(req, res);
-    sendPdf(res, await searches.pdf(req.params.search, userId, idParam(req, 'index')), 'order.pdf');
+    await sendPdf(res, await searches.pdf(req.params.search, userId, idParam(req, 'index')));
   });
   app.post('/api/order-searches/:search/:index/save', async (req, res) => {
     const { id: userId, db } = await signedIn(req, res);
@@ -447,8 +464,7 @@ export function createApp(config: Config, admin: Db, searches = new OrderSearche
   });
   app.get('/api/orders/:id/file', async (req, res) => {
     const { db } = await signedIn(req, res);
-    const id = idParam(req, 'id');
-    sendPdf(res, await savedOrder(db, id), `order-${id}.pdf`);
+    res.redirect(await savedOrderLink(db, idParam(req, 'id')));
   });
 
   // --- Calendar ------------------------------------------------------------

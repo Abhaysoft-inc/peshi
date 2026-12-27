@@ -9,9 +9,14 @@
   },
   "auth": {
     "enabled": true,
-    // Where the links in emails lead. Change it when Peshi goes online.
-    "site_url": "http://localhost:4310",
-    "additional_redirect_urls": ["http://localhost:4310/confirm", "http://localhost:4310/reset"],
+    // Where the links in emails lead: Peshi online, or on your own computer.
+    "site_url": "https://peshihai.vercel.app",
+    "additional_redirect_urls": [
+      "https://peshihai.vercel.app/confirm",
+      "https://peshihai.vercel.app/reset",
+      "http://localhost:4310/confirm",
+      "http://localhost:4310/reset"
+    ],
     "enable_signup": true,
     "minimum_password_length": 10,
     // Peshi's server signs people in, so to Supabase they all share its

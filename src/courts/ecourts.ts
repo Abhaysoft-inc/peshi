@@ -13,16 +13,25 @@ import { courtFetch, isPdf, readBytes, trimPdf } from '../http.ts';
 
 const BASE = 'https://hcservices.ecourts.gov.in/hcservices/';
 
-export interface FoundOrder {
+export type FoundOrder = {
   url: string;
   date: string | null;
   number: string;
   judge: string;
-}
+};
 
 /** One visit to the portal; its cookies tie the captcha to the search. */
 export class PortalSession {
-  #cookies = new Map<string, string>();
+  readonly #cookies: Map<string, string>;
+
+  /** Continues an earlier visit when given its cookies. */
+  constructor(cookies: Record<string, string> = {}) {
+    this.#cookies = new Map(Object.entries(cookies));
+  }
+
+  get cookies(): Record<string, string> {
+    return Object.fromEntries(this.#cookies);
+  }
 
   async #request(path: string, init: RequestInit = {}): Promise<Response> {
     const headers = new Headers(init.headers);

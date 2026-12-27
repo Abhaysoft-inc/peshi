@@ -1,0 +1,9 @@
+# Only these are uploaded to Vercel.
+/*
+!/api
+!/public
+!/src
+!/package.json
+!/package-lock.json
+!/tsconfig.json
+!/vercel.json
