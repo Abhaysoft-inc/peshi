@@ -45,3 +45,4 @@ export const COURTS: readonly Court[] = [
 ];
 
 export const courtById = (id: string): Court | undefined => COURTS.find((c) => c.id === id);
+export const courtName = (id: string): string => courtById(id)?.name ?? id;

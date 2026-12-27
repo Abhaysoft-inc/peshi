@@ -1,22 +1,11 @@
 # Peshi
 
-Peshi (पेशी, a court hearing) shows an advocate which of their matters are on the court lists, and fetches orders. It runs on your own computer, for one person, with no sign-in.
+Peshi (पेशी, a court hearing) tells advocates when they are on a court's list, and keeps their orders.
 
-## Start it
-
-Needs Node.js 24 or newer.
-
-```powershell
-npm install
-npm start
-```
-
-Then open <http://localhost:4310>.
-
-## What it does
-
-- **Cause lists:** reads each court's published lists at 07:00 and 19:30 IST and shows the matters that match your case numbers or your name. It only reads while it is running, and catches up on a missed reading when you start it. "Check courts now" reads them at once.
-- **Orders:** shows the captcha of the High Courts portal (hcservices.ecourts.gov.in), you type it, and you can open or save the orders it finds. It needs the case's CNR.
+- **Listings:** reads each court's cause lists at 07:00 and 19:30 IST and matches them to people's case numbers and names. One email per new listing, and again if the item or court changes.
+- **Orders:** shows the captcha of the High Courts portal (hcservices.ecourts.gov.in), the person types it, and Peshi lists the orders to open or save. It needs the case's CNR.
+- **Cases:** notes, a next date, saved orders and every past listing. An archive for finished ones.
+- **Calendar:** a private link to subscribe to from any calendar app.
 
 It does not solve captchas and does not show live display boards.
 
@@ -27,12 +16,29 @@ It does not solve captchas and does not show live display boards.
 | Other High Courts | No | Yes |
 | District courts, tribunals | No | No |
 
-Always confirm a listing in the court's PDF, which every item links to. A list marked "No items read" is one the app could not read: open it and check. A name match can be someone else with the same name.
+## Run it
+
+Needs Node.js 24.22 or newer and a Supabase project.
+
+1. Copy `.env.example` to `.env` and fill in the project's address and keys.
+2. Set up the project, once: `npx supabase login`, `npx supabase link`, then `npx supabase db push --remote` and `npx supabase config push --remote`.
+3. `npm install`, then `npm start`, and open <http://localhost:4310>.
+
+`npm test` runs the tests, with an in-memory database: they never touch the Supabase project. `npm run typecheck` checks the types.
+
+## Put it online
+
+It is one long-running process, not serverless: it reads the lists on a schedule. **Run exactly one copy**, or people get each email twice.
+
+1. Build the `Dockerfile` on any host that keeps a container running, with HTTPS in front. Set the variables from `.env.example`, with `BASE_URL` as the public address.
+2. Set up a mail service. Give its details to Peshi (`SMTP_URL`, `MAIL_FROM`) for alerts, and to Supabase (Authentication, Emails, SMTP) for sign-up and password emails. Supabase's built-in sender only reaches the project's own team, a few emails an hour.
+3. In `supabase/config.jsonc`, change `site_url` and `additional_redirect_urls` to the public address, and uncomment `template`. Then `npx supabase config push --remote`.
+4. `/healthz` answers `ok` while the app is up.
+
+The free Supabase plan pauses unused projects and has no backups. Use a paid plan for real users.
 
 ## Where things are
 
-- `data/`: your cases (`tracker.db`) and saved orders (`orders/`). Back this folder up. Lists older than 7 days are deleted; cases and orders are not.
-- `src/courts/sources.ts` and `src/courts/parsers.ts`: where each court's lists are and how they are read. A new court needs an entry in both, and in `courts.ts`.
-- `src/courts/ecourts.ts`: the order search.
-
-`npm test` runs the tests, `npm run typecheck` checks the types. `PORT` and `DATA_DIR` can be set as environment variables.
+- `supabase/migrations/`: the tables, and the rules that keep each person's rows to themselves.
+- `src/courts/`: where each court's lists are (`sources.ts`), how they are read (`parsers.ts`), and the order search (`ecourts.ts`). A new court needs an entry in the first two, and in `courts.ts`.
+- `src/cause-lists.ts`: the schedule. `src/alerts.ts`: the emails. `src/app.ts`: the pages and API.

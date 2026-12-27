@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#1d3d78" />
+    <title>Peshi</title>
+    <link rel="icon" href="/icon.svg" />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <header class="hero">
+      <div class="wrap bar">
+        <a class="wordmark" href="#/">peshi<i>.</i></a>
+        <nav aria-label="Main"><a href="#/">Listings</a><a href="#/cases">Cases</a><a href="#/settings">Settings</a></nav>
+      </div>
+      <div class="wrap lead">
+        <a id="back" href="#/cases" hidden>All cases</a>
+        <h1 id="headline" tabindex="-1">&nbsp;</h1>
+        <p id="subline">&nbsp;</p>
+      </div>
+    </header>
+    <main class="wrap">
+      <p id="problem" class="error" role="alert" hidden></p>
+      <div id="view"></div>
+    </main>
+    <dialog id="ask" aria-labelledby="ask-title">
+      <form method="dialog"><h2 id="ask-title"></h2><p id="ask-text"></p>
+        <div class="actions"><button id="ask-yes" class="danger" value="yes"></button><button value="no" autofocus>Cancel</button></div></form>
+    </dialog>
+  </body>
+</html>

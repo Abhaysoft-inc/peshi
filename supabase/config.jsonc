@@ -1,0 +1,41 @@
+{
+  "$schema": "https://supabase.com/schemas/config/v1.json",
+  "project_id": "peshi",
+  "api": {
+    "enabled": true,
+    "schemas": ["public"],
+    "extra_search_path": ["public", "extensions"],
+    "max_rows": 1000
+  },
+  "auth": {
+    "enabled": true,
+    // Where the links in emails lead. Change it when Peshi goes online.
+    "site_url": "http://localhost:4310",
+    "additional_redirect_urls": ["http://localhost:4310/confirm", "http://localhost:4310/reset"],
+    "enable_signup": true,
+    "minimum_password_length": 10,
+    // Peshi's server signs people in, so to Supabase they all share its
+    // address. Peshi limits tries per person itself (src/limiter.ts).
+    "rate_limit": {
+      "token_refresh": 3000,
+      "sign_in_sign_ups": 600,
+      "token_verifications": 300
+    },
+    "email": {
+      "enabled": true,
+      "enable_confirmations": true
+      // Peshi's own emails. Supabase allows them once a mail service is
+      // connected (auth.email.smtp); until then it sends its standard ones.
+      // "template": {
+      //   "confirmation": {
+      //     "subject": "Confirm your email for Peshi",
+      //     "content_path": "./supabase/templates/confirmation.html"
+      //   },
+      //   "recovery": {
+      //     "subject": "Choose a new Peshi password",
+      //     "content_path": "./supabase/templates/recovery.html"
+      //   }
+      // }
+    }
+  }
+}
