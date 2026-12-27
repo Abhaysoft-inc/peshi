@@ -1,0 +1,28 @@
+{
+  "name": "peshi",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Cause lists and orders from Indian court websites, for one advocate, on their own computer.",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node src/server.ts",
+    "dev": "node --watch src/server.ts",
+    "test": "node --test \"test/*.test.ts\"",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "^6.0.1",
+    "@fontsource-variable/source-serif-4": "^6.0.1",
+    "express": "^5.3.0",
+    "node-html-parser": "^9.0.23",
+    "pdfjs-dist": "^6.5.438"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^24.19.5",
+    "typescript": "^7.1.2"
+  }
+}
