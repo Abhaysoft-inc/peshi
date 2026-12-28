@@ -11,9 +11,10 @@ It does not solve captchas and does not show live display boards.
 
 | Court | Cause lists | Orders |
 |---|---|---|
-| Delhi High Court | Yes | Yes |
 | Supreme Court | Yes | No |
-| Other High Courts | No | Yes |
+| 24 High Courts, with their benches | Yes | Yes |
+| Rajasthan High Court, Jodhpur | No: the court asks for a captcha | Yes |
+| Himachal Pradesh High Court | No: its site does not open them | Yes |
 | District courts, tribunals | No | No |
 
 ## Run it
@@ -33,7 +34,7 @@ Needs Node.js 24.22 or newer and a Supabase project.
 1. Set the variables from `.env.example` in the Vercel project, with `BASE_URL` as the public address and a random `CRON_SECRET`.
 2. `npx vercel deploy --prod`.
 
-On Vercel's free plan a reading starts at any time within its hour: 07:30 to 08:30 and 19:30 to 20:30 IST. A second one an hour later retries what failed. The free plan is for personal, non-commercial use.
+On Vercel's free plan a reading starts at any time within its hour: 07:30 to 08:30 and 19:30 to 20:30 IST. Two more, an hour apart, read what was left or failed. Each court is read in a run of its own. The free plan is for personal, non-commercial use.
 
 **Anywhere else:** build the `Dockerfile` on a host that keeps a container running, with HTTPS in front. It reads at 07:00 and 19:30 IST by itself. `/healthz` answers `ok` while it is up.
 
@@ -42,10 +43,11 @@ On Vercel's free plan a reading starts at any time within its hour: 07:30 to 08:
 1. In `supabase/config.jsonc`, change `site_url` and `additional_redirect_urls` to the public address. Then `npx supabase config push --remote`.
 2. Set up a mail service. Give its details to Peshi (`SMTP_URL`, `MAIL_FROM`) for alerts, and to Supabase (Authentication, Emails, SMTP) for sign-up and password emails. Supabase's built-in sender only reaches the project's own team, a few emails an hour. Then uncomment `template` in `supabase/config.jsonc` and push it again.
 
-The free Supabase plan pauses unused projects and has no backups. Use a paid plan for real users.
+The free Supabase plan pauses unused projects, has no backups, and holds 500 MB: every court's lists can come close to that on a busy week. Use a paid plan for real users.
 
 ## Where things are
 
 - `supabase/migrations/`: the tables, and the rules that keep each person's rows to themselves.
-- `src/courts/`: where each court's lists are (`sources.ts`), how they are read (`parsers.ts`), and the order search (`ecourts.ts`). A new court needs an entry in the first two, and in `courts.ts`.
+- `src/courts/`: `courts.ts` has every court, its case types and seats. `sources.ts`, `open-courts.ts` and `portal-lists.ts` say where the lists are. `tables.ts` has each court's layout for the shared reader in `table-parser.ts`; `parsers.ts` and `web-lists.ts` read the rest. `ecourts.ts` is the order search.
+- Several High Courts publish only on the shared eCourts portal, which shuts out visitors who ask for much at once. `portal-lists.ts` waits between requests, and those courts are read one after another. Keep it that way.
 - `src/cause-lists.ts`: the schedule. `src/alerts.ts`: the emails. `src/app.ts`: the pages and API.

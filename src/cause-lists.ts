@@ -43,8 +43,11 @@ async function fetchAll(list: PublishedList): Promise<{ file: ListFile; missing:
   return { file, missing: 0 };
 }
 
+/** Change this when a reader gets better, so lists already read are read again. */
+const READERS = '2026-12-28';
+
 function hashOf(file: ListFile): string {
-  const hash = createHash('sha256');
+  const hash = createHash('sha256').update(READERS);
   for (const part of file instanceof Uint8Array ? [file] : file) hash.update(part).update('\n');
   return hash.digest('hex');
 }
@@ -67,7 +70,8 @@ async function readCourt(admin: Db, court: string): Promise<void> {
         const date = list.date || printedDate;
         const lost = missing + unread;
         // Said in the title, so nobody takes a partial list for the whole one.
-        const title = lost > 0 ? `${list.title} (${lost} of ${list.files!.length} files could not be opened)` : list.title;
+        const title = lost === 0 ? list.title
+          : missing === list.files!.length ? `${list.title} (not opened by the court yet)` : `${list.title} (${lost} of ${list.files!.length} files could not be opened)`;
         // Some pages keep old lists up, and only the list says so.
         if (date && date >= today) await storeList(admin, court, { ...list, title, date }, hash, entries);
         else if (!date && entries.length > 0) throw new Error('The list does not say which day it is for.');
@@ -78,6 +82,10 @@ async function readCourt(admin: Db, court: string): Promise<void> {
     }
     await sleep(PAUSE_MS);
   }
+  // A corrected list often has a new address, and the one it replaces is taken down.
+  const current = new Set(lists.map((l) => l.url));
+  const replaced = [...known.keys()].filter((url) => !current.has(url));
+  if (problems.length === 0 && lists.length > 0) for (const url of replaced) ok(await admin.from('cause_lists').delete().eq('url', url));
   if (problems.length > 0) throw new Error(`Some lists could not be read: ${problems.join('; ')}. Open them on the court’s page.`);
 }
 

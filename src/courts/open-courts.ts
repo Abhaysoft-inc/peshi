@@ -273,10 +273,12 @@ export const OPEN_COURTS: Record<string, Source> = {
         const answer = await text('https://hckinfo.keralacourts.in/digicourt/index.php/Casedetailssearch/clistbyDate', {
           method: 'POST', headers: { cookie, 'x-requested-with': 'XMLHttpRequest' }, body: new URLSearchParams({ clist_date: `${month}/${day}/${year}` }),
         });
-        for (const link of parse(answer).querySelectorAll('a[href*="/viewentirelist/"]')) {
-          // The weekly list repeats the daily ones.
-          if (/\(Daily\)/i.test(link.text)) lists.push({ url: link.getAttribute('href')!.trim(), title: 'Complete list', date });
-        }
+        // The weekly list repeats the daily ones.
+        const daily = parse(answer).querySelectorAll('a[href*="/viewentirelist/"]').filter((a) => /\(Daily\)/i.test(a.text)).map((a) => a.getAttribute('href')!.trim());
+        // A corrected list is added beside the first. The time is in the file's name, which the address ends with in base64.
+        const time = (url: string) => /(\d{6})\.pdf$/.exec(Buffer.from(decodeURIComponent(url.split('/').at(-1)!), 'base64').toString())?.[1] ?? '';
+        const [latest] = daily.sort((a, b) => time(b).localeCompare(time(a)));
+        if (latest) lists.push({ url: latest, title: 'Complete list', date });
       }
       return lists;
     },

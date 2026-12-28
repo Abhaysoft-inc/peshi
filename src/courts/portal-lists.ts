@@ -71,13 +71,12 @@ export const portalLists = (state: number, court: string, seats: readonly Seat[]
   return lists;
 };
 
-/** The PDFs of a day's list, and how many the court names but does not open. */
+/** The PDFs of a day's list, and how many the court names but answers "not available" for. */
 export async function fetchFiles(files: NonNullable<PublishedList['files']>): Promise<{ pdfs: Uint8Array[]; missing: number }> {
   const pdfs: Uint8Array[] = [];
   for (const { action, headers } of files) {
     const bytes = await patiently(async () => readBytes(await courtFetch(action, { headers })));
     if (isPdf(bytes)) pdfs.push(trimPdf(bytes));
   }
-  if (pdfs.length === 0) throw new Error('The court lists these files but does not open them.');
   return { pdfs, missing: files.length - pdfs.length };
 }

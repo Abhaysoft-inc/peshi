@@ -666,6 +666,7 @@ async function load(quiet = false) {
 }
 
 addEventListener('hashchange', async () => {
+  $('add').close();
   await route();
   scrollTo(0, 0);
   $('headline').focus({ preventScroll: true });

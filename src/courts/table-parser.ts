@@ -240,7 +240,7 @@ export function parseTable(rows: LayoutRow[], table: Table): ParsedEntry[] {
     if (part === 'heading') {
       if (JUDGE.test(text) && !NOT_JUDGE.test(text) && !text.endsWith(']') && text.length < 110) at.judges.push(text.replace(/^AND\s+|\s*,$|\s+\d{1,2}:\d{2}\s*[AP]M\b.*$/gi, ''));
       // The last short line before the first item names the section.
-      else if (isCentred(cells[0]!, columns, false) && text.length < 70 && text.length > 2 && !/[;,:]$|^\W+$|^AND$|HTTP|\bAT \d|\bMODE\b/i.test(text)) at.stage = text.replace(/^[-[\s]+|[-\]\s]+$/g, '');
+      else if ((table.section?.test(text) || isCentred(cells[0]!, columns, false)) && text.length < 70 && text.length > 2 && !/[;,:]$|^\W+$|^AND$|HTTP|\bAT \d|\bMODE\b/i.test(text)) at.stage = text.replace(/^[-[\s]+|[-\]\s]+$/g, '');
       continue;
     }
     const current = draft as Draft | null;

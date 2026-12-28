@@ -2,10 +2,12 @@
 
 import { constants } from 'node:crypto';
 import https from 'node:https';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 export const USER_AGENT = 'Mozilla/5.0 (compatible; Peshi/0.1; personal use)';
 
 const TIMEOUT_MS = 120_000;
+const RETRY_AFTER_MS = 2_000;
 /** Servers too old for the renegotiation check in current TLS. Their certificates are still checked. */
 const OLD_TLS = new Set(['bombayhighcourt.gov.in', 'ehcr.uk.gov.in']);
 const MAX_BYTES = 40 * 1024 * 1024;
@@ -40,10 +42,18 @@ function oldTlsFetch(url: string, init: RequestInit, headers: Headers, signal: A
 export async function courtFetch(url: string, init: RequestInit = {}, allowed: number[] = []): Promise<Response> {
   const headers = new Headers(init.headers);
   headers.set('user-agent', USER_AGENT);
+  const visit = () => {
+    const signal = AbortSignal.timeout(TIMEOUT_MS);
+    return OLD_TLS.has(new URL(url).hostname) ? oldTlsFetch(url, init, headers, signal) : fetch(url, { ...init, headers, signal });
+  };
   let res: Response;
   try {
-    const signal = AbortSignal.timeout(TIMEOUT_MS);
-    res = OLD_TLS.has(new URL(url).hostname) ? await oldTlsFetch(url, init, headers, signal) : await fetch(url, { ...init, headers, signal });
+    res = await visit().catch(async (err: unknown) => {
+      // A connection dropped now and then should not cost a whole reading. Forms are not sent twice.
+      if (init.method === 'POST' || (err instanceof Error && err.name === 'TimeoutError')) throw err;
+      await sleep(RETRY_AFTER_MS);
+      return visit();
+    });
   } catch (err) {
     const timedOut = err instanceof Error && err.name === 'TimeoutError';
     throw new Error(`${new URL(url).hostname} ${timedOut ? 'took too long to answer' : 'could not be reached'}.`, { cause: err });
