@@ -11,7 +11,7 @@ import { roomName } from './alerts.ts';
 import { isReading, refresh, runSchedule } from './cause-lists.ts';
 import type { Config } from './config.ts';
 import { caseKeys, nameKey, normaliseCnr } from './courts/case-number.ts';
-import { COURTS, courtById, courtName, seatKey } from './courts/courts.ts';
+import { asPrinted, COURTS, courtById, courtName, seatKey } from './courts/courts.ts';
 import { SOURCES } from './courts/sources.ts';
 import { addDays, istToday } from './dates.ts';
 import { UserError } from './errors.ts';
@@ -374,7 +374,7 @@ export function createApp(config: Config, admin: Db, searches = new OrderSearche
     await additions.use(userId);
     const court = courtById(field(req.body, 'court', 40));
     if (!court) throw new UserError('Choose a court.');
-    const caseNumber = field(req.body, 'caseNumber', 80);
+    const caseNumber = asPrinted(court, field(req.body, 'caseNumber', 80));
     const [key, ...more] = caseKeys(caseNumber);
     if (!key || more.length > 0) throw new UserError('Write one case number with its type and year, such as W.P.(C) 1234/2026.');
     const seat = field(req.body, 'seat', 40);

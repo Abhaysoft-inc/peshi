@@ -115,6 +115,17 @@ export const COURTS: readonly Court[] = [
   highCourt('UTTARAKHAND_HC', 'Uttarakhand High Court', 'WPMS=Writ Petition (Single Bench); WPMB=Writ Petition (Division Bench); WPSS=Writ Petition (Service, Single Bench); WPSB=Writ Petition (Service, Division Bench); WPPIL; WPCRL; SPA=Special Appeal; BA1=First Bail Application; CRLA; CRLR=Criminal Revision; C528=Criminal Misc. Application; AO=Appeal from Order; FA; SA; HABC=Habeas Corpus'),
 ];
 
+const letters = (text: string): string => text.toUpperCase().replace(/[^A-Z]/g, '');
+
+/** "Writ Petition No. 445/2026" as this court prints it, "WP 445/2026". Other text comes back unchanged. */
+export function asPrinted(court: Court, caseNumber: string): string {
+  const m = /^(\D*?)[\s.-]*(?:\bNos?\b\.?)?\s*(\d[\s\S]*)$/i.exec(caseNumber);
+  const type = letters(m?.[1] ?? '');
+  if (!type || court.types.some(([printed]) => letters(printed) === type)) return caseNumber;
+  const same = court.types.find(([, meaning]) => letters(meaning) === type);
+  return same ? `${same[0]} ${m![2]}` : caseNumber;
+}
+
 /** Seats of one court use the same case numbers for different cases, so a key says which seat's it is. */
 export const seatKey = (seat: string, key: string): string => (seat ? `${seat.toUpperCase()}:${key}` : key);
 

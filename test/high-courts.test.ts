@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { storeList } from '../src/cause-lists.ts';
 import { caseKeys } from '../src/courts/case-number.ts';
-import { COURTS, seatKey } from '../src/courts/courts.ts';
+import { asPrinted, COURTS, courtById, seatKey } from '../src/courts/courts.ts';
 import { dateInName, datedLinks } from '../src/courts/open-courts.ts';
 import type { LayoutRow } from '../src/courts/pdf-layout.ts';
 import { portalRows } from '../src/courts/portal-lists.ts';
@@ -102,6 +102,17 @@ test('case types with numbers in them are read, however they are spaced', () => 
   assert.deepEqual(caseKeys('C528/12/2026'), caseKeys('C528 12/2026'));
   assert.notDeepEqual(caseKeys('C482/12/2026'), caseKeys('C528/12/2026'));
   assert.notDeepEqual(caseKeys('BA1/12/2026'), caseKeys('BA2/12/2026'));
+});
+
+test('a case type written out is saved as that court prints it', () => {
+  const key = (court: string, text: string) => caseKeys(asPrinted(courtById(court)!, text));
+  assert.deepEqual(key('BOMBAY_HC', 'Writ Petition No. 16832 / 2026'), ['WP/16832/2026']);
+  assert.deepEqual(key('PATNA_HC', 'Civil Writ Jurisdiction Case No. 12 of 2026'), ['CWJC/12/2026']);
+  assert.deepEqual(key('UTTARAKHAND_HC', 'First Bail Application 12/2026'), ['BAFIRST/12/2026']);
+  assert.deepEqual(key('BOMBAY_HC', 'WP(L) 7/2026'), ['WPL/7/2026']);
+  for (const court of COURTS) for (const [printed, meaning] of court.types) {
+    if (/^[A-Za-z ().]+$/.test(meaning) && court.types.filter(([, m]) => m === meaning).length === 1) assert.deepEqual(key(court.id, `${meaning} No. 12/2026`), caseKeys(`${printed} 12/2026`), `${court.id} ${meaning}`);
+  }
 });
 
 test('a list is matched for its own seat, or for every seat when it does not say', async () => {
