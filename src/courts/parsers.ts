@@ -273,3 +273,139 @@ export function parseSupremeCourt(rows: LayoutRow[]): ParsedEntry[] {
   finish();
   return entries;
 }
+
+// -----------------------------------------------------------------------------
+// Gujarat High Court
+// -----------------------------------------------------------------------------
+
+/** Where the columns start on an unshifted page. Facing pages sit 30 points further right. */
+const GUJARAT_COLUMNS: [Column, number][] = [['item', 0], ['case', 48], ['party', 185], ['advocate', 316], ['other', 447]];
+/** Where "SNO" and "FIRST PAGE" start on an unshifted page. */
+const GUJARAT_SNO = 24;
+const GUJARAT_FIRST_PAGE = 267;
+const GUJARAT_FOOTER = 30;
+
+const GUJARAT_CASE = /^(?:[RF]\/)?[A-Z][A-Z.&()-]*\/\d+\/\d{4}/;
+/** What the advocates' column says besides names. */
+const NOT_A_NAME = /\b(?:SERVED|UNSERVED|NOTICE|RULE|COPY|EXPIRED|DECEASED|LITIGANT|HEIRS|REPRESTENTATIVES|DELETED|FILED|RECD|POLICE|THROUGH|PLEADER|PROSECUTOR|PP|FOR R)\b/i;
+
+/**
+ * Case keys of "R/CA/5818/2026 IN R/SCA/1915/2016 (CA/8781/2017)". A number
+ * with neither R/ nor F/ before it, such as CA/1/2025, only counts the
+ * applications inside one case, so by itself it names no case. In brackets it
+ * is the number the case had before.
+ */
+const gujaratKeys = (text: string): string[] =>
+  [...new Set([...text.matchAll(/(?:\b[RF]\/|\()[A-Z][A-Z.&()-]*\/\d+\/\d{4}/g)].flatMap((m) => caseKeys(m[0].replace('(', ''))))];
+
+/** "MR MANAN A SHAH 1.1-1.6 RULE SERVED 2-3": each name ends with the parties it is for. */
+const gujaratNames = (text: string): string[] =>
+  text.replace(/\([A-Z\d]{1,6}\)/g, ' ').split(/\d[\d.,/\s-]*/).filter((part) => !NOT_A_NAME.test(part) && !/^\s*FOR\s*$/i.test(part));
+
+export function parseGujarat(rows: LayoutRow[]): ParsedEntry[] {
+  const entries: ParsedEntry[] = [];
+  let draft: Draft | null = null;
+  const at = { courtRoom: '', judges: [] as string[], stage: '' };
+  let board = '';
+  let roomKnown = false;
+  /** contents: before a court. heading: its judges and room. table: its cases. */
+  let part: 'contents' | 'heading' | 'table' = 'contents';
+  let shift = 0;
+  let item = '';
+  /** The case column goes on to "LISTED 3 TIMES", which is not part of the number. */
+  let caseDone = false;
+
+  const finish = () => {
+    if (!draft) return;
+    const d = draft;
+    draft = null;
+    const caseText = joined(d.text.case);
+    const keys = gujaratKeys(caseText);
+    const advocateKeys = keysOf(gujaratNames(joined(d.text.advocate)));
+    const main = entries.at(-1);
+    if (keys.length === 0) {
+      // An application in the case just above it, listed with that case.
+      if (main && main.itemNo === d.itemNo && main.courtRoom === d.courtRoom) main.advocateKeys = [...new Set([...main.advocateKeys, ...advocateKeys])];
+      return;
+    }
+    entries.push({
+      itemNo: d.itemNo, courtRoom: d.courtRoom, judges: d.judges, stage: d.stage, caseText,
+      parties: joined(d.text.party), remarks: joined(d.text.other).slice(0, MAX_REMARKS),
+      page: d.page, caseKeys: keys, advocateKeys,
+    });
+  };
+
+  for (const row of rows) {
+    if (row.y < GUJARAT_FOOTER) continue;
+    const text = rowText(row);
+
+    if (text === 'FIRST PAGE') {
+      finish();
+      shift = row.cells[0]!.x - GUJARAT_FIRST_PAGE;
+      Object.assign(at, { courtRoom: '', judges: [], stage: '' });
+      board = '';
+      roomKnown = false;
+      part = 'heading';
+      continue;
+    }
+    if (/^SNO CASE DETAILS/.test(text)) {
+      shift = row.cells[0]!.x - GUJARAT_SNO;
+      part = 'table';
+      continue;
+    }
+    if (/^LIST DATE:.*CORAM:/.test(text) || part === 'contents') continue;
+
+    if (part === 'heading') {
+      const named = /^(.*?) BOARD\b.*COURT NO/.exec(text);
+      if (named) {
+        board = named[1] === 'DAILY' ? '' : `${named[1]!.charAt(0)}${named[1]!.slice(1).toLowerCase()} board`;
+        const room = /COURT ROOM NO:?\s*(\d+)/.exec(text)?.[1];
+        // The number after "COURT NO" is the registry's own, not a door anyone can find.
+        at.courtRoom = room ? `Court Room ${room}` : (/CHAMBER NO\.?\s*\d+/.exec(text)?.[0].replace(/^CHAMBER NO\.?\s*/, 'Chamber ') ?? '');
+        at.stage = board;
+        roomKnown = true;
+        at.judges = joined(at.judges).split(/\s+AND\s+(?=HON)/).filter(Boolean);
+        continue;
+      }
+      // Sitting times are printed to the right of the judges.
+      const left = joined(row.cells.filter((c) => c.x - shift < 390).map((c) => c.text));
+      if (!roomKnown && !/^(HIGH COURT OF|IN THE\b.*\bCOURT OF$|$)/.test(left) && /^(?:[A-Z.\s()'-]|AND)+$/.test(left)) at.judges.push(left);
+      continue;
+    }
+
+    const cells = row.cells.map((c) => ({ x: c.x - shift, text: c.text }));
+    const first = cells[0]!;
+    const second = cells[1];
+    const starts = (c: { x: number; text: string } | undefined) => !!c && Math.abs(c.x - 48) <= 3 && GUJARAT_CASE.test(c.text);
+    const numbered = first.x < 40 && /^\d+$/.test(first.text) && starts(second);
+    // Another case under the same item: not one that follows "IN".
+    const connected: boolean = starts(first) && (draft as Draft | null)?.text.case.at(-1) !== 'IN';
+    if (numbered || connected) {
+      finish();
+      if (numbered) item = first.text;
+      draft = newDraft(item, row.page, at);
+      caseDone = false;
+      if (numbered) cells.shift();
+    } else if (first.x < 40) {
+      // "Arising from same FIR", other people's cases, or the closing note.
+      finish();
+      continue;
+    } else if (first.x > 100 && first.x < 440 && !/^\d/.test(first.text) && !GUJARAT_COLUMNS.some(([, x]) => Math.abs(first.x - x) <= 3)) {
+      // Section headings are centred, so they start at none of the columns.
+      if (/\bOn Leave\b/i.test(text)) continue;
+      finish();
+      at.stage = [board, text].filter(Boolean).join(': ');
+      continue;
+    }
+    if (!draft) continue;
+
+    if (cells.some((c) => c.text === 'LISTED' && Math.abs(c.x - 48) <= 3)) caseDone = true;
+    for (const cell of cells) {
+      const column = columnAt(cell.x, GUJARAT_COLUMNS);
+      if (column === 'item' || (column === 'case' && caseDone)) continue;
+      (draft as Draft).text[column].push(cell.text);
+    }
+  }
+  finish();
+  return entries;
+}

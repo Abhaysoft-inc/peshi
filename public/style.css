@@ -149,6 +149,9 @@ summary { cursor: pointer; font-weight: 600; color: var(--sky); padding-block: 4
 .court { padding-block: 14px; border-top: 1px solid var(--line); display: grid; gap: 6px; }
 .court:first-child { border-top: 0; padding-top: 0; }
 .court:last-child { padding-bottom: 0; }
+.more { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 14px; }
+.more[open] > summary { margin-bottom: 14px; }
+.note { font-size: 13.5px; border-left: 3px solid var(--amber); padding-left: 12px; }
 
 /* Navigation */
 a.wordmark { color: inherit; text-decoration: none; }
@@ -206,6 +209,11 @@ button.white { min-height: 46px; padding: 0 24px; border-color: transparent; }
 .chosen { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 18px; }
 .actions.ends { width: 100%; justify-content: space-between; margin-top: 8px; }
 #add > .actions.ends { margin-top: 24px; }
+.pair { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 12px; width: 100%; }
+.ways button { min-height: 84px; padding: 16px 20px; justify-content: flex-start; }
+.ways button > span { display: grid; gap: 4px; }
+.ways .strong { font-size: 16px; }
+#add > .link { margin-top: 10px; }
 
 /* Landing, privacy */
 .hero.tall { padding-bottom: 132px; }

@@ -14,16 +14,51 @@ const MAX_RANGE = 1_000;
 const CASE = /([A-Z][A-Z.()&,\s/-]*?)[\s.-]*(\d{1,7})(?:\s*-\s*(\d{1,7}))?\s*(?:\/|-|\bOF\b)\s*((?:19|20)\d{2})(?!\d)/g;
 
 /** Words that join one case to another: the case type is what follows the last one. */
-const JOINERS = /\b(?:CONNECTED|WITH|AND|IN)\b/;
+const JOINERS = /\b(?:CONNECTED|WITH|WT|AND|IN(?: CASE)?)\b/;
+
+/** Types people write out, or courts misprint, as courts usually print them. Whole types only. */
+const SAME_TYPE: Record<string, string> = {
+  WPCIVIL: 'WPC', WRITPETITIONCIVIL: 'WPC', WRITPETITIONC: 'WPC',
+  WPCRIMINAL: 'WPCRL', WRITPETITIONCRIMINAL: 'WPCRL', WRITPETITIONCRL: 'WPCRL',
+  SLPCIVIL: 'SLPC', SPECIALLEAVEPETITIONCIVIL: 'SLPC', SPECIALLEAVEPETITIONC: 'SLPC',
+  SLPCRIMINAL: 'SLPCRL', SPECIALLEAVEPETITIONCRIMINAL: 'SLPCRL', SPECIALLEAVEPETITIONCRL: 'SLPCRL',
+  TPCIVIL: 'TPC', TRANSFERPETITIONCIVIL: 'TPC', TRANSFERPETITIONC: 'TPC',
+  TPCRIMINAL: 'TPCRL', TRANSFERPETITIONCRIMINAL: 'TPCRL', TRANSFERPETITIONCRL: 'TPCRL',
+  CIVILAPPEAL: 'CA', CRIMINALAPPEAL: 'CRLA', CRLAPPEAL: 'CRLA',
+  CONTEMPTPETITIONCIVIL: 'CONMTPETC', CONTEMPTPETITIONC: 'CONMTPETC',
+  CONTEMPTPETITIONCRIMINAL: 'CONMTPETCRL', CONTEMPTPETITIONCRL: 'CONMTPETCRL',
+  REVIEWPETITIONCIVIL: 'RPC', REVIEWPETITIONC: 'RPC', MISCELLANEOUSAPPLICATION: 'MA',
+  ARBITPETITON: 'ARBITPETITION', ARBITRATIONPETITION: 'ARBITPETITION',
+  SPECIALCIVILAPPLICATION: 'SCA', SPECIALCRIMINALAPPLICATION: 'SCRA', CRIMINALMISCAPPLICATION: 'CRMA',
+  CRIMINALMISCELLANEOUSAPPLICATION: 'CRMA', CRIMINALREVISIONAPPLICATION: 'CRRA', CIVILREVISIONAPPLICATION: 'CRA',
+  FIRSTAPPEAL: 'FA', SECONDAPPEAL: 'SA', TAXAPPEAL: 'TAXAP', APPEALFROMORDER: 'AO', CROSSOBJECTION: 'XOBJ',
+  LETTERSPATENTAPPEAL: 'LPA', BAILAPPLICATION: 'BAILAPPLN', DIARYNUMBER: 'DIARY',
+};
 
 function typeKey(raw: string): string {
-  return raw.split(JOINERS).at(-1)!.replace(/\bNOS?\b\.?\s*$/, '').replace(/[^A-Z]/g, '');
+  const type = raw.split(JOINERS).at(-1)!.replace(/\bNOS?\b\.?\s*$/, '')
+    // Gujarat writes R/ before a registered case. F/ stays: a filing number is another number.
+    .replace(/^\s*R\s*\//, '')
+    // Its CR.A, a criminal appeal, is not CRA, a civil revision.
+    .replace(/^\s*CR\.\s*A\b/, 'CRL.A');
+  const key = type.replace(/[^A-Z]/g, '');
+  return SAME_TYPE[key] ?? key;
 }
+
+const NTH = ['', 'FIRST', 'SECOND', 'THIRD', 'FOURTH', 'FIFTH', 'SIXTH', 'SEVENTH', 'EIGHTH', 'NINTH'];
 
 /** Every case number in a piece of text, as keys, in the order printed. */
 export function caseKeys(text: string): string[] {
   const keys = new Set<string>();
-  for (const [, rawType, from, to, year] of text.toUpperCase().matchAll(CASE)) {
+  // Chhattisgarh's WP227 is a petition under Article 227. Uttarakhand's BA1 is a first bail application.
+  const plain = text.toUpperCase().replace(/\bWP\s*\(?227\)?(?=\s*[\s/]\s*\d+\s*\/)/g, 'WPARTICLE')
+    // Its C482 and C528 are applications under those sections.
+    .replace(/\bC\s?(482|528)(?=\s*[\s/]\s*\d+\s*\/)/g, (_, section: string) => (section === '482' ? 'CSECTIONOLD' : 'CSECTIONNEW'))
+    .replace(/\bART\.?\s*227\b/g, 'ARTICLE')
+    .replace(/\b([A-Z]+)([1-9])(?=[\s/]\s*\d{1,7}\s*\/\s*(?:19|20)\d{2}(?!\d))/g, (_, type: string, n: string) => type + NTH[Number(n)])
+    // Punjab & Haryana's CM-17284-CWP-2024 is application CM 17284 of 2024 in a CWP.
+    .replace(/\b([A-Z]+)-(\d+)-([A-Z]+(?:-[A-Z]+)*)-\s*((?:19|20)\d{2})\b/g, '$1-$3-$2-$4');
+  for (const [, rawType, from, to, year] of plain.matchAll(CASE)) {
     const type = typeKey(rawType!);
     if (!type) continue;
     const first = Number(from);

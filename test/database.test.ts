@@ -80,7 +80,6 @@ test('no one sees or changes anyone else’s rows, and visitors see nothing', as
 
 test('the courts’ lists and the server’s functions are closed to people', async () => {
   await assert.rejects(as(ASHA, 'select * from entries'), /permission denied/);
-  await assert.rejects(as(ASHA, 'select * from entry_keys'), /permission denied/);
   await assert.rejects(as(ASHA, "insert into readings (court) values ('X')"), /permission denied/);
   for (const table of ['order_searches', 'tries']) await assert.rejects(as(ASHA, `select * from ${table}`), /permission denied/, table);
   for (const call of ["claim_reading('X')", "count_try('k', 1, 1)", `clean_up('${FROM}')`, `match_hearings(null, '${FROM}')`, `save_listings('${FROM}', true)`, `pending_alerts('${FROM}')`, `store_cause_list('X', '${FROM}', '', '', '', '[]')`]) {

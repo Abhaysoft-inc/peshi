@@ -9,6 +9,8 @@
 import { parse, type HTMLElement } from 'node-html-parser';
 import { fromDayFirst } from '../dates.ts';
 import { UserError } from '../errors.ts';
+import { caseKeys } from './case-number.ts';
+import { courtNamedIn } from './courts.ts';
 import { courtFetch, isPdf, readBytes, trimPdf } from '../http.ts';
 
 const BASE = 'https://hcservices.ecourts.gov.in/hcservices/';
@@ -19,6 +21,9 @@ export type FoundOrder = {
   number: string;
   judge: string;
 };
+
+/** What the portal's page says about the case itself. Null where it does not say, or not clearly. */
+export type FoundCase = { court: string | null; caseNumber: string | null; parties: string };
 
 /** One visit to the portal; its cookies tie the captcha to the search. */
 export class PortalSession {
@@ -55,7 +60,7 @@ export class PortalSession {
     return `data:${type};base64,${Buffer.from(await readBytes(res)).toString('base64')}`;
   }
 
-  async search(cnr: string, captcha: string): Promise<FoundOrder[]> {
+  async search(cnr: string, captcha: string): Promise<{ orders: FoundOrder[]; found: FoundCase }> {
     const res = await this.#request('cases_qry/index_qry.php', {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded', 'x-requested-with': 'XMLHttpRequest' },
@@ -67,7 +72,8 @@ export class PortalSession {
         caseStatusSearchType: 'CNRNumber',
       }).toString(),
     });
-    return readSearch(await res.text());
+    const answer = await res.text();
+    return { orders: readSearch(answer), found: readCase(answer) };
   }
 
   async pdf(order: FoundOrder): Promise<Uint8Array> {
@@ -113,6 +119,34 @@ export function readOrders(html: string): FoundOrder[] {
     });
   }
   return [...orders.values()].sort((a, b) => (b.date ?? '').localeCompare(a.date ?? ''));
+}
+
+/** The case's number and names, from the labels on its page. */
+export function readCase(html: string): FoundCase {
+  const page = parse(html);
+  // One line per cell or block, so a label and its value stay next to each other.
+  const lines = page.structuredText.split('\n').flatMap((l) => l.split('\t')).map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const text = lines.join('\n');
+  const after = (label: RegExp): string => {
+    const m = new RegExp(`${label.source}\\s*[:\\-]*\\s*([^\\n]+)`, 'i').exec(text);
+    return m?.[1]?.trim() ?? '';
+  };
+  const registration = after(/Registration (?:Number|No\.?)/);
+  const number = /(\d{1,7})\s*\/\s*((?:19|20)\d{2})/.exec(registration);
+  const type = /^([A-Za-z][^/\d]*?)[\s/-]*\d/.exec(registration)?.[1]?.trim() || after(/Case Type/).replace(/\s*\(?\b(?:Filing|Registration)\b.*$/i, '').trim();
+  const caseNumber = number && type ? `${type} ${Number(number[1])}/${number[2]}` : '';
+  return {
+    court: courtNamedIn(text)?.id ?? null,
+    // Only one the lists can be matched on.
+    caseNumber: caseKeys(caseNumber).length === 1 ? caseNumber : null,
+    parties: parties(lines),
+  };
+}
+
+/** "A Versus B", from a line that says so. */
+function parties(lines: string[]): string {
+  const at = lines.findIndex((l) => /\b(?:versus|vs\.?|v\/s)(?=\s|$)/i.test(l));
+  return at < 0 ? '' : lines[at]!.slice(0, 200);
 }
 
 /** "DELHI HIGH COURT,A,B" as "A, B": the portal sometimes lists the court itself as a judge. */

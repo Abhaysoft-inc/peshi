@@ -9,39 +9,69 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { sendAlerts } from './alerts.ts';
+import { courtById, seatKey } from './courts/courts.ts';
 import type { ParsedEntry } from './courts/parsers.ts';
-import { readList } from './courts/read-list.ts';
-import { SOURCES, type PublishedList } from './courts/sources.ts';
-import { addDays, istToday, latestSlot } from './dates.ts';
+import { fetchFiles } from './courts/portal-lists.ts';
+import { readList, type ListFile } from './courts/read-list.ts';
+import { fetchList, fetchParts, SOURCES, type PublishedList } from './courts/sources.ts';
+import { istToday, latestSlot } from './dates.ts';
 import type { Json } from './database.types.ts';
-import { courtFetch, isPdf, readBytes } from './http.ts';
+import { isPdf, readBytes } from './http.ts';
 import type { Mailer } from './mail.ts';
 import { must, ok, type Db } from './supabase.ts';
 
-/** Lists older than this are deleted. What people were listed for is kept. */
-const KEEP_DAYS = 7;
 /** Between two files from the same court, to go easy on its website. */
 const PAUSE_MS = 1_000;
 
-export async function storeList(admin: Db, court: string, list: PublishedList, hash: string, entries: ParsedEntry[]): Promise<void> {
+export async function storeList(admin: Db, court: string, list: PublishedList, hash: string, read: ParsedEntry[]): Promise<void> {
+  const seats = list.seat ? [list.seat] : courtById(court)?.seats ?? [];
+  const entries = seats.length === 0 ? read : read.map((e) => ({ ...e, caseKeys: seats.flatMap((seat) => e.caseKeys.map((key) => seatKey(seat, key))) }));
   ok(await admin.rpc('store_cause_list', {
     p_court: court, p_date: list.date, p_title: list.title, p_url: list.url, p_hash: hash, p_entries: entries as unknown as Json,
   }));
 }
 
+/** A list's file or files, and how many of them the court does not open. */
+async function fetchAll(list: PublishedList): Promise<{ file: ListFile; missing: number }> {
+  if (list.files) {
+    const { pdfs, missing } = await fetchFiles(list.files);
+    return { file: pdfs, missing };
+  }
+  if (list.parts) return { file: await fetchParts(list.parts), missing: 0 };
+  const file = await readBytes(await fetchList(list));
+  if (!isPdf(file)) throw new Error('The court sent something other than a PDF.');
+  return { file, missing: 0 };
+}
+
+function hashOf(file: ListFile): string {
+  const hash = createHash('sha256');
+  for (const part of file instanceof Uint8Array ? [file] : file) hash.update(part).update('\n');
+  return hash.digest('hex');
+}
+
 /** Reads one court's current lists. One bad file does not stop the others. */
 async function readCourt(admin: Db, court: string): Promise<void> {
-  const lists = await SOURCES[court]!.find(istToday());
+  const today = istToday();
+  const lists = await SOURCES[court]!.find(today);
   const known = new Map(
     must(await admin.from('cause_lists').select('url, hash').eq('court', court)).map((l) => [l.url, l.hash]),
   );
   const problems: string[] = [];
   for (const list of lists) {
     try {
-      const bytes = await readBytes(await courtFetch(list.url));
-      if (!isPdf(bytes)) throw new Error('The court sent something other than a PDF.');
-      const hash = createHash('sha256').update(bytes).digest('hex');
-      if (known.get(list.url) !== hash) await storeList(admin, court, list, hash, await readList(court, bytes));
+      if (list.problem) throw new Error(list.problem);
+      const { file, missing } = await fetchAll(list);
+      const hash = hashOf(file);
+      if (known.get(list.url) !== hash) {
+        const { entries, printedDate, unread } = await readList(court, file);
+        const date = list.date || printedDate;
+        const lost = missing + unread;
+        // Said in the title, so nobody takes a partial list for the whole one.
+        const title = lost > 0 ? `${list.title} (${lost} of ${list.files!.length} files could not be opened)` : list.title;
+        // Some pages keep old lists up, and only the list says so.
+        if (date && date >= today) await storeList(admin, court, { ...list, title, date }, hash, entries);
+        else if (!date && entries.length > 0) throw new Error('The list does not say which day it is for.');
+      }
     } catch (err) {
       console.error(`${court}: ${list.url}`, err);
       problems.push(`${list.title} (${list.date})`);
@@ -95,10 +125,29 @@ export async function dueCourts(admin: Db, now = new Date()): Promise<string[]> 
   });
 }
 
-/** Reads the courts that are due, then sends one email per person for all of them. Returns how many emails failed. */
-export async function runSchedule(admin: Db, mailer: Mailer | null, baseUrl: string): Promise<number> {
-  ok(await admin.rpc('clean_up', { p_before: addDays(istToday(), -KEEP_DAYS) }));
-  await Promise.all((await dueCourts(admin)).map((court) => refresh(admin, court)));
+/** Courts read at the same time. Those on the shared portal take turns, in a lane of their own. */
+const LANES = 3;
+
+/**
+ * Reads the courts that are due, then sends one email per person for all of
+ * them. Returns how many emails failed. On Vercel `read` hands each court to a
+ * run of its own, and `stopAfterMs` leaves time for the emails: courts still
+ * unread then are read by the next schedule.
+ */
+export async function runSchedule(
+  admin: Db, mailer: Mailer | null, baseUrl: string, read = (court: string) => refresh(admin, court), stopAfterMs = Infinity,
+): Promise<number> {
+  const stopAt = Date.now() + stopAfterMs;
+  // What people were listed for is kept.
+  ok(await admin.rpc('clean_up', { p_before: istToday() }));
+  const followed = new Set(must(await admin.from('matters').select('court').is('archived_at', null)).map((m) => m.court));
+  const due = (await dueCourts(admin)).sort((a, b) => Number(followed.has(b)) - Number(followed.has(a)));
+  const lane = async (queue: string[]) => {
+    for (let court = queue.shift(); court && Date.now() < stopAt; court = queue.shift()) await read(court);
+  };
+  const own = due.filter((court) => !SOURCES[court]!.portal);
+  const work = Promise.all([...Array.from({ length: LANES }, () => lane(own)), lane(due.filter((court) => SOURCES[court]!.portal))]);
+  await (stopAfterMs === Infinity ? work : Promise.race([work, sleep(stopAfterMs, undefined, { ref: false })]));
   return mailer ? sendAlerts(admin, mailer, baseUrl) : 0;
 }
 

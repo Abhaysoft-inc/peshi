@@ -33,7 +33,8 @@ export class OrderSearches {
     return { ...search, session: new PortalSession(search.cookies) };
   }
 
-  async start(userId: string, matter: { id: number; cnr: string | null }): Promise<{ searchId: string; captcha: string }> {
+  /** With no matter yet, the search is for adding one: see attach(). */
+  async start(userId: string, matter: { id: number | null; cnr: string | null }): Promise<{ searchId: string; captcha: string }> {
     if (!matter.cnr) throw new UserError('Add the CNR to this case first. The court finds orders by CNR.');
     const session = new PortalSession();
     const captcha = await session.captcha();
@@ -55,12 +56,17 @@ export class OrderSearches {
 
   async submit(id: string, userId: string, captcha: string) {
     const { session, cnr } = await this.#get(id, userId);
-    const orders = await session.search(cnr, captcha);
+    const { orders, found } = await session.search(cnr, captcha);
     ok(await this.#admin.from('order_searches').update({ cookies: session.cookies, orders }).eq('id', id));
-    return orders.map(({ date, number, judge }, index) => ({ index, date, number, judge }));
+    return { orders: orders.map(({ date, number, judge }, index) => ({ index, date, number, judge })), found };
   }
 
-  async #open(id: string, userId: string, index: number): Promise<{ matterId: number; order: FoundOrder; bytes: Uint8Array }> {
+  /** Makes a search begun from a CNR the new case's own, so its orders can be saved without another captcha. */
+  async attach(id: string, userId: string, matterId: number): Promise<void> {
+    ok(await this.#admin.from('order_searches').update({ matter_id: matterId }).eq('user_id', userId).eq('id', id).is('matter_id', null));
+  }
+
+  async #open(id: string, userId: string, index: number): Promise<{ matterId: number | null; order: FoundOrder; bytes: Uint8Array }> {
     const search = await this.#get(id, userId);
     const order = search.orders[index];
     if (!order) throw new UserError('That order is not in this search.', 404);
@@ -75,6 +81,7 @@ export class OrderSearches {
 
   async save(id: string, userId: string, index: number, db: Db): Promise<void> {
     const { matterId, order, bytes } = await this.#open(id, userId, index);
+    if (matterId === null) throw new UserError('Add the case first.');
     const hash = createHash('sha256').update(bytes).digest('hex');
     const path = `${userId}/${matterId}/${hash}.pdf`;
     const { error } = await db.storage.from(BUCKET).upload(path, bytes, { contentType: 'application/pdf' });

@@ -53,7 +53,7 @@ test('orders: shows the captcha, sends what was typed once, only for who asked',
   await assert.rejects(searches.submit(searchId, 'asha', 'wrong'), /did not accept/);
   assert.equal(count('index_qry'), 1);
   // The next request may reach another copy of the app.
-  assert.deepEqual(await new OrderSearches(table).submit(searchId, 'asha', 'right'), [{ index: 0, date: '2021-08-05', number: '1', judge: '' }]);
+  assert.deepEqual(await new OrderSearches(table).submit(searchId, 'asha', 'right').then((r) => r.orders), [{ index: 0, date: '2021-08-05', number: '1', judge: '' }]);
   const search = sent.findLast((s) => s.url.includes('index_qry'))!;
   assert.equal(search.cookie, 'SESSID=abc');
   assert.match(search.body, /cino=DLHC010000012026/);

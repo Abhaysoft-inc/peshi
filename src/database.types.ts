@@ -25,7 +25,7 @@ type CauseList = {
 };
 type Reading = { court: string; slot: string; checked_at: string | null; error: string | null; started_at: string | null };
 type OrderSearch = {
-  user_id: string; id: string; matter_id: number; cnr: string; cookies: Record<string, string>; orders: FoundOrder[]; expires_at: string;
+  user_id: string; id: string; matter_id: number | null; cnr: string; cookies: Record<string, string>; orders: FoundOrder[]; expires_at: string;
 };
 
 export type Database = {
@@ -41,7 +41,7 @@ export type Database = {
       listings: Table<Listing, Partial<Listing>>;
       cause_lists: Table<CauseList, Partial<CauseList>>;
       readings: Table<Reading, Partial<Reading> & Pick<Reading, 'court'>>;
-      order_searches: Table<OrderSearch, Partial<OrderSearch> & Omit<OrderSearch, 'id' | 'orders'>>;
+      order_searches: Table<OrderSearch, Partial<OrderSearch> & Omit<OrderSearch, 'id' | 'orders' | 'matter_id'>>;
     };
     Views: Record<never, never>;
     Functions: {

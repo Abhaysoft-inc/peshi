@@ -11,7 +11,7 @@ import { roomName } from './alerts.ts';
 import { isReading, refresh, runSchedule } from './cause-lists.ts';
 import type { Config } from './config.ts';
 import { caseKeys, nameKey, normaliseCnr } from './courts/case-number.ts';
-import { COURTS, courtById, courtName } from './courts/courts.ts';
+import { COURTS, courtById, courtName, seatKey } from './courts/courts.ts';
 import { SOURCES } from './courts/sources.ts';
 import { addDays, istToday } from './dates.ts';
 import { UserError } from './errors.ts';
@@ -23,6 +23,8 @@ import { anonymousClient, must, ok, userClient, type Db } from './supabase.ts';
 const ROOT = path.join(import.meta.dirname, '..');
 /** The least time between two readings asked for by hand. */
 const REFRESH_GAP_MS = 10 * 60_000;
+/** Of the five minutes Vercel gives a run; the rest is for the emails. */
+const CRON_READING_MS = 240_000;
 const MIN_PASSWORD = 10;
 const HISTORY_ROWS = 200;
 
@@ -47,6 +49,12 @@ function cnrField(body: unknown): string | null {
   const cnr = normaliseCnr(text);
   if (!cnr) throw new UserError('A CNR has 16 letters and digits, such as DLHC010123452026.');
   return cnr;
+}
+
+function uuidField(body: unknown, name: string): string {
+  const text = field(body, name, 36);
+  if (!/^[0-9a-f-]{36}$/.test(text)) throw new UserError('Not found.', 404);
+  return text;
 }
 
 function dateField(body: unknown, name: string): string | null {
@@ -129,8 +137,21 @@ export function createApp(config: Config, admin: Db, searches = new OrderSearche
   // Vercel's schedule calls this, at an address of its own: see vercel.json.
   app.get('/api/cron', async (req, res) => {
     if (!config.cronSecret || !sameText(req.headers.authorization ?? '', `Bearer ${config.cronSecret}`)) throw new UserError('Not found.', 404);
-    const failed = await runSchedule(admin, createMailer(config), config.baseUrl);
+    // Each court is read in a run of its own, so one large list cannot use up the time or memory of the rest.
+    const read = async (court: string) => {
+      const answer = await fetch(`${config.baseUrl}/api/cron/${court}`, { headers: { authorization: `Bearer ${config.cronSecret}` } })
+        .catch((err: unknown) => err as Error);
+      if (answer instanceof Error || !answer.ok) console.error(`${court}: its run failed`, answer);
+    };
+    const failed = await runSchedule(admin, createMailer(config), config.baseUrl, read, CRON_READING_MS);
     res.status(failed > 0 ? 500 : 200).json({ emailsFailed: failed });
+  });
+
+  app.get('/api/cron/:court', async (req, res) => {
+    const { court } = req.params;
+    if (!config.cronSecret || !sameText(req.headers.authorization ?? '', `Bearer ${config.cronSecret}`) || !SOURCES[court]) throw new UserError('Not found.', 404);
+    await refresh(admin, court);
+    res.json({ done: true });
   });
 
   // Requests that change something must come from Peshi's own pages.
@@ -356,12 +377,15 @@ export function createApp(config: Config, admin: Db, searches = new OrderSearche
     const caseNumber = field(req.body, 'caseNumber', 80);
     const [key, ...more] = caseKeys(caseNumber);
     if (!key || more.length > 0) throw new UserError('Write one case number with its type and year, such as W.P.(C) 1234/2026.');
+    const seat = field(req.body, 'seat', 40);
+    if (court.seats.length > 0 && !court.seats.includes(seat)) throw new UserError('Choose where the case is heard. Each seat of this court has its own case numbers.');
     const { data, error } = await db.from('matters')
-      .insert({ court: court.id, case_number: caseNumber, case_key: key, cnr: cnrField(req.body), title: field(req.body, 'title', 200) })
+      .insert({ court: court.id, case_number: court.seats.length > 0 ? `${caseNumber}, ${seat}`.slice(0, 80) : caseNumber, case_key: court.seats.length > 0 ? seatKey(seat, key) : key, cnr: cnrField(req.body), title: field(req.body, 'title', 200) })
       .select('id').single();
     if (error?.code === '23505') throw new UserError('You already follow this case. Look in Cases, or in its archive.', 409);
     if (error) throw new Error(`Supabase: ${error.message}`, { cause: error });
     await recordListings(db);
+    if (has(req.body, 'searchId')) await searches.attach(uuidField(req.body, 'searchId'), userId, data.id);
     res.status(201).json({ id: data.id });
   });
 
@@ -428,10 +452,12 @@ export function createApp(config: Config, admin: Db, searches = new OrderSearche
 
   app.post('/api/lists/refresh', async (req, res) => {
     const { db } = await signedIn(req, res);
-    const read = new Map(must(await db.from('readings').select('court, checked_at')).map((r) => [r.court, Date.parse(r.checked_at ?? '') || 0]));
-    const due = Object.keys(SOURCES).filter((court) => Date.now() - (read.get(court) ?? 0) >= REFRESH_GAP_MS);
-    for (const court of due) waitUntil(refresh(admin, court)); // Vercel would otherwise stop at the answer.
-    res.status(202).json({ started: due.length > 0 });
+    const court = field(req.body, 'court', 40);
+    if (!SOURCES[court]) throw new UserError('Peshi does not read this court’s lists.');
+    const [last] = must(await db.from('readings').select('checked_at').eq('court', court));
+    const due = Date.now() - (Date.parse(last?.checked_at ?? '') || 0) >= REFRESH_GAP_MS;
+    if (due) waitUntil(refresh(admin, court)); // Vercel would otherwise stop at the answer.
+    res.status(202).json({ started: due });
   });
 
   // --- Orders --------------------------------------------------------------
@@ -442,6 +468,15 @@ export function createApp(config: Config, admin: Db, searches = new OrderSearche
     await portalVisits.use(userId);
     res.status(201).json(await searches.start(userId, matter));
   });
+  /** Finds a case by its CNR alone, to add it. */
+  app.post('/api/cnr-search', async (req, res) => {
+    const { id: userId } = await signedIn(req, res);
+    const cnr = cnrField(req.body);
+    if (!cnr) throw new UserError('Write the CNR.');
+    if (cnr.startsWith('SCIN')) throw new UserError('Supreme Court cases are not on the site Peshi asks. Add this one by its case number.');
+    await portalVisits.use(userId);
+    res.status(201).json(await searches.start(userId, { id: null, cnr }));
+  });
   app.post('/api/order-searches/:search/captcha', async (req, res) => {
     const { id: userId } = await signedIn(req, res);
     await portalVisits.use(userId);
@@ -451,7 +486,7 @@ export function createApp(config: Config, admin: Db, searches = new OrderSearche
     const { id: userId } = await signedIn(req, res);
     const captcha = field(req.body, 'captcha', 10);
     if (!captcha) throw new UserError('Type the characters in the picture.');
-    res.json({ orders: await searches.submit(req.params.search, userId, captcha) });
+    res.json(await searches.submit(req.params.search, userId, captcha));
   });
   app.get('/api/order-searches/:search/:index/file', async (req, res) => {
     const { id: userId } = await signedIn(req, res);

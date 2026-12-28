@@ -34,11 +34,19 @@
     },
     {
       "path": "/api/cron",
+      "schedule": "0 4 * * *"
+    },
+    {
+      "path": "/api/cron",
       "schedule": "0 14 * * *"
     },
     {
       "path": "/api/cron",
       "schedule": "0 15 * * *"
+    },
+    {
+      "path": "/api/cron",
+      "schedule": "0 16 * * *"
     }
   ],
   "headers": [

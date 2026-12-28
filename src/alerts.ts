@@ -25,7 +25,7 @@ const escape = (text: string) => text.replace(/[&<>"]/g, (c) => ({ '&': '&amp;',
 const longDay = (date: string) =>
   new Date(`${date}T00:00:00Z`).toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' });
 
-export const roomName = (room: string): string => (!room || /court|registrar/i.test(room) ? room : `Court ${room}`);
+export const roomName = (room: string): string => (!room || /court|registrar|chamber/i.test(room) ? room : `Court ${room}`);
 
 export function alertMail(to: string, name: string, listings: AlertListing[], baseUrl: string, today = istToday()): Mail {
   const dates = [...new Set(listings.map((l) => l.list_date))].sort();
@@ -48,10 +48,10 @@ export function alertMail(to: string, name: string, listings: AlertListing[], ba
 <div style="font-weight:600;color:#234a8a">${escape(where)}</div>
 <div style="font:500 16px Georgia,serif;margin:6px 0">${escape(l.parties)}</div>
 ${detail.map((d) => `<div style="color:#4d4d4d">${escape(d)}</div>`).join('\n')}
-<div style="margin-top:6px"><a href="${escape(l.url)}" style="color:#346ac0">${escape(l.list_title)} (PDF)</a></div></div>`;
+<div style="margin-top:6px"><a href="${escape(l.url)}" style="color:#346ac0">${/\.pdf$/i.test(l.url) ? `${escape(l.list_title)} (PDF)` : 'Check on the court’s page'}</a></div></div>`;
     }
   }
-  const footer = 'Lists can change. Check the court’s PDF before you go.';
+  const footer = 'Lists can change. Check the court’s own list before you go.';
   const greeting = name ? `${name}, you have ${count} ${when}.` : `You have ${count} ${when}.`;
   return {
     to,

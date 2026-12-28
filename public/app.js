@@ -10,7 +10,10 @@ const relativeDay = (date) => {
   const days = Math.round((Date.parse(date) - Date.parse(state.today)) / 86_400_000);
   return days === 0 ? 'today' : days === 1 ? 'tomorrow' : `on ${dayMonth(date)}`;
 };
-const roomName = (room) => (!room || /court|registrar/i.test(room) ? room : `Court ${room}`);
+/** Gujarat gives its list only through a form, so its link opens the court's page. */
+const isFile = (url) => /\.pdf$/i.test(url);
+
+const roomName = (room) => (!room || /court|registrar|chamber|bench|^[ds]b\b/i.test(room) ? room : `Court ${room}`);
 
 function showProblem(message) {
   $('problem').textContent = message ?? '';
@@ -81,7 +84,7 @@ function hearingCard(h) {
       h.remarks ? el('p', { class: 'muted' }, h.remarks) : null,
       el('p', { class: 'links' },
         matter ? el('a', { href: `#/cases/${matter.id}` }, 'Open case') : null,
-        external(h.url, `${h.list_title} (PDF)`))));
+        external(h.url, isFile(h.url) ? `${h.list_title} (PDF)` : 'Check on the court’s page'))));
 }
 
 function ownDateCard(m) {
@@ -106,7 +109,7 @@ function drawListings() {
   else if (next) {
     const count = hearings.filter((h) => h.list_date === next.list_date).length;
     head(`${plural(count, 'matter')} listed ${relativeDay(next.list_date)}.`,
-      hearings.length > count ? `${hearings.length - count} more after that.` : 'Check the court’s PDF before you go. Lists can change.');
+      hearings.length > count ? `${hearings.length - count} more after that.` : 'Check the court’s own list before you go. Lists can change.');
   } else head(reading ? 'Reading the court lists…' : 'Nothing listed for you.', reading ? 'This takes a minute or two.' : 'None of your cases or names are on the lists read so far.');
 
   const days = Map.groupBy([
@@ -139,10 +142,10 @@ function namesPanel() {
 }
 
 function listsPanel() {
-  const busy = state.lists.some((l) => l.reading);
   const open = new Set([...document.querySelectorAll('details[data-court][open]')].map((d) => d.dataset.court));
-  return panel('Court lists',
-    state.lists.map((l) => el('div', { class: 'court' },
+  const followed = new Set(activeMatters().map((m) => m.court));
+  const [mine, others] = [state.lists.filter((l) => followed.has(l.court)), state.lists.filter((l) => !followed.has(l.court))];
+  const row = (l) => el('div', { class: 'court' },
       el('div', { class: 'top' }, external(l.page, l.name, { class: 'strong' }),
         el('span', { class: 'muted' }, l.reading ? 'Reading…' : l.checkedAt ? `Checked ${time(l.checkedAt)}` : 'Not checked yet')),
       l.error ? el('p', { class: 'error' }, l.error) : null,
@@ -150,12 +153,34 @@ function listsPanel() {
         el('summary', {}, `${plural(l.lists.length, 'list')}, ${plural(l.lists.reduce((n, x) => n + x.entry_count, 0), 'item')}`),
         el('ul', { class: 'rows' }, l.lists.map((x) => el('li', {},
           external(x.url, `${shortDay(x.list_date)}: ${x.title}`),
-          el('span', { class: x.entry_count ? 'muted count' : 'muted' }, x.entry_count ? plural(x.entry_count, 'item') : 'No items read. Open it to check.'))))))),
-    el('div', { class: 'actions after' }, el('button', { type: 'button', disabled: busy, onclick: act(async (button) => {
-      const { started } = await call('POST', '/lists/refresh');
-      if (started) await load();
+          el('span', { class: x.entry_count ? 'muted count' : 'muted' }, x.entry_count ? plural(x.entry_count, 'item') : 'No items read. Open it to check.'))))),
+      unreadNote(court(l.court)));
+  const busy = mine.some((l) => l.reading);
+  return panel('Court lists',
+    el('p', { class: 'hint' }, 'Read every morning and evening, or whenever you ask.'),
+    mine.map(row),
+    mine.length ? el('div', { class: 'actions after' }, el('button', { type: 'button', disabled: busy, onclick: act(async (button) => {
+      const answers = await Promise.all(mine.map((l) => call('POST', '/lists/refresh', { court: l.court })));
+      if (answers.some((a) => a.started)) await load(true);
       else say(button, 'Checked minutes ago');
-    }) }, busy ? 'Checking…' : 'Check courts now')));
+    }) }, busy ? 'Checking…' : 'Check my courts now')) : null,
+    el('details', { class: 'more', 'data-court': 'others', open: open.has('others') }, el('summary', {}, mine.length ? `${others.length} other courts` : `All ${others.length} courts`), others.map(row)));
+}
+
+/** Says which of a court's lists Peshi cannot read, and where to look instead. */
+const unreadNote = ({ unread }) => (unread ? el('p', { class: 'note' }, `${unread.why}. `, external(unread.page, 'Open the court’s page')) : null);
+
+/** Reads a court's lists now, and waits for the result. False if they were read minutes ago. */
+async function readNow(id) {
+  const { started } = await call('POST', '/lists/refresh', { court: id });
+  if (!started) return false;
+  do {
+    await new Promise((resolve) => { setTimeout(resolve, 3_000); });
+    await load(true);
+  } while (state.lists.find((l) => l.court === id).reading);
+  const { error } = state.lists.find((l) => l.court === id);
+  if (error) throw new Error(error);
+  return true;
 }
 
 // --- Cases -------------------------------------------------------------------
@@ -181,36 +206,121 @@ function drawCases() {
   });
   return el('div', { class: 'stack' },
     active.length ? el('section', { class: 'panel', 'aria-label': 'Cases' }, active.length > 6 ? filter : null, list)
-      : el('div', { class: 'empty' }, el('h2', {}, 'No cases yet'), el('p', {}, 'All you need is the court and the case number.'), addButton()),
+      : el('div', { class: 'empty' }, el('h2', {}, 'No cases yet'), el('p', {}, 'All you need is its CNR or its case number.'), addButton()),
     archived.length ? el('details', { class: 'panel' }, el('summary', {}, `Archive (${archived.length})`), el('ul', { class: 'rows cases' }, archived.map(caseRow))) : null);
 }
 
 // --- Adding a case, a step at a time -----------------------------------------
 
 const addButton = () => el('button', { type: 'button', class: 'primary', onclick: addCase }, 'Add a case');
-const covers = (c) => (c.causeList && c.orders ? 'Cause lists and orders' : c.causeList ? 'Cause lists' : 'Orders only for now');
+const covers = (c) => (!c.causeList ? 'Orders only' : c.unread ? `Cause lists and orders. ${c.unread.seat}: captcha needed` : c.orders ? 'Cause lists and orders' : 'Cause lists');
 
 function addCase() {
   const dialog = $('add');
-  let draft = { court: '', caseNumber: '', cnr: '', title: '' };
+  const blank = () => ({ court: '', type: '', number: '', year: state.today.slice(0, 4), seat: '', caseNumber: '', cnr: '', title: '', orders: null, searchId: null });
+  let draft = blank();
 
-  /** Shows a step. `step` is 1 to 3, or 0 once the case is added. */
+  /** Shows a step: 1 to 3, null before the first, or 0 once the case is added. */
   const show = (step, title, ...content) => {
     dialog.replaceChildren(
       el('div', { class: 'top' },
-        step ? el('p', { class: 'muted' }, `Step ${step} of 3`) : el('p', { class: 'muted' }, 'Done'),
+        el('p', { class: 'muted' }, step ? `Step ${step} of 3` : step === 0 ? 'Done' : ''),
         el('button', { type: 'button', class: 'close', 'aria-label': 'Close', onclick: () => dialog.close() }, '×')),
-      el('div', { class: 'steps', 'aria-hidden': 'true' }, [1, 2, 3].map((n) => el('i', { class: !step || n <= step ? 'on' : '' }))),
-      el('h2', { id: 'add-title', tabindex: '-1' }, title), ...content);
+      step === null ? '' : el('div', { class: 'steps', 'aria-hidden': 'true' }, [1, 2, 3].map((n) => el('i', { class: !step || n <= step ? 'on' : '' }))),
+      el('h2', { id: 'add-title', tabindex: '-1' }, title), ...content.filter(Boolean));
     // On a phone, focusing a field would cover the step with the keyboard.
-    const target = matchMedia('(pointer: coarse)').matches ? null : dialog.querySelector('input');
+    const target = matchMedia('(pointer: coarse)').matches ? null : dialog.querySelector('[data-first], input, select');
     (target ?? $('add-title')).focus();
   };
-  const chosen = () => el('p', { class: 'chosen' }, el('span', { class: 'tag' }, court(draft.court).name),
-    draft.caseNumber ? el('span', { class: 'tag' }, draft.caseNumber) : null);
+  const chosen = () => el('p', { class: 'chosen' }, draft.court ? el('span', { class: 'tag' }, court(draft.court).name) : null,
+    draft.caseNumber ? el('span', { class: 'tag' }, [draft.caseNumber, draft.seat].filter(Boolean).join(', ')) : null);
+  /** Seats of some courts use the same numbers for different cases. */
+  const seatField = () => {
+    const { seats, unread } = court(draft.court);
+    if (!seats.length) return null;
+    const note = el('p', { class: 'note' }, unread ? `${unread.why}.` : '');
+    const select = el('select', { name: 'seat', required: true }, el('option', { value: '' }, 'Choose'), seats.map((s) => el('option', { value: s, selected: s === draft.seat }, s === unread?.seat ? `${s} (captcha needed)` : s)));
+    const sync = () => { note.hidden = !unread || select.value !== unread.seat; };
+    select.addEventListener('change', sync);
+    sync();
+    return [el('label', {}, 'Where is it heard?', select), note];
+  };
+  const ends = (back, label) => el('div', { class: 'actions ends' }, el('button', { type: 'button', onclick: back }, 'Back'), el('button', { class: 'primary' }, label));
+  const withError = (step, problem) => {
+    if (problem) Object.assign(step.querySelector('.error'), { textContent: problem, hidden: false });
+    return step;
+  };
+
+  function chooseWay() {
+    draft = blank();
+    const way = (title, text, go) => el('li', {}, el('button', { type: 'button', onclick: go }, el('span', {}, el('span', { class: 'strong' }, title), el('span', { class: 'muted' }, text))));
+    show(null, 'Add a case', el('ul', { class: 'choices ways' },
+      way('I have the CNR', 'High Court cases. You type one captcha, and Peshi finds the case and its orders.', () => writeCnr()),
+      way('I have the case number', 'Pick the court and type, then write the number and year.', chooseCourt)));
+  }
+
+  // By CNR: the CNR, the court's captcha, then a check that it is the right case.
+
+  function writeCnr(problem) {
+    show(1, 'What is the CNR?', withError(form({}, [
+      input('CNR', { name: 'cnr', required: true, maxlength: 40, value: draft.cnr, placeholder: 'DLHC010123452026', autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false' }),
+      el('p', { class: 'hint' }, 'The 16 letters and digits on the court’s case page or an order. For High Court cases.'),
+      ends(chooseWay, 'Continue'),
+    ], async ({ cnr }) => {
+      draft.cnr = cnr.replace(/[\s-]/g, '').toUpperCase();
+      const known = state.matters.find((m) => m.cnr === draft.cnr);
+      if (known) throw new Error(`You already follow this case: ${known.title || known.caseNumber}.`);
+      const { searchId, captcha } = await call('POST', '/cnr-search', { cnr: draft.cnr });
+      draft.searchId = searchId;
+      typeCaptcha(captcha);
+    }), problem));
+  }
+
+  function typeCaptcha(picture, problem) {
+    const image = el('img', { class: 'captcha', src: picture, alt: 'The court’s captcha picture' });
+    const another = async () => (await call('POST', `/order-searches/${draft.searchId}/captcha`)).captcha;
+    show(2, 'Type what you see', el('p', { class: 'muted' }, 'The court asks this to show you are a person.'), withError(form({}, [
+      image,
+      input('Characters in the picture', { name: 'captcha', required: true, maxlength: 10, autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' }),
+      ends(() => writeCnr(), 'Find the case'),
+    ], async (body) => {
+      let result;
+      try {
+        result = await call('POST', `/order-searches/${draft.searchId}`, body);
+      } catch (err) {
+        if (err.status === 404 || err.status === 410) return writeCnr(err.message);
+        // A captcha works once, so the next try needs a new picture.
+        return typeCaptcha(await another(), err.message);
+      }
+      const { orders, found } = result;
+      Object.assign(draft, { orders, court: found.court ?? '', caseNumber: found.caseNumber ?? '', title: found.parties });
+      return checkFound();
+    }), problem), el('button', { type: 'button', class: 'link', onclick: act(async () => { image.src = await another(); }) }, 'Show another picture'));
+  }
+
+  function checkFound() {
+    if (!draft.caseNumber || !draft.court) {
+      show(3, 'Found it. One thing is missing.', el('p', {}, 'Peshi could not read the case number on the court’s page. Write it yourself, and the CNR stays with the case.'),
+        el('div', { class: 'actions ends after' }, el('button', { type: 'button', onclick: chooseWay }, 'Start again'),
+          el('button', { type: 'button', class: 'primary', onclick: () => (draft.court ? writeNumber() : chooseCourt()) }, 'Write the number')));
+      return;
+    }
+    show(3, 'Is this your case?', chosen(), form({}, [
+      seatField(),
+      input('Client or short title', { name: 'title', maxlength: 200, value: draft.title, autocomplete: 'off' }),
+      ends(chooseWay, 'Yes, add it'),
+    ], async (body) => { Object.assign(draft, body); await save(); }));
+  }
+
+  // By number: the court, the number, then anything else.
 
   function chooseCourt() {
-    const pick = (c) => { draft = { ...draft, court: c.id, cnr: c.orders ? draft.cnr : '' }; writeNumber(); };
+    const pick = (c) => {
+      if (c.id !== draft.court) Object.assign(draft, { type: '', seat: '' });
+      if (!c.orders) Object.assign(draft, { cnr: '', orders: null, searchId: null });
+      draft.court = c.id;
+      writeNumber();
+    };
     const list = el('ul', { class: 'choices' }, state.courts.toSorted((a, b) => b.causeList - a.causeList).map((c) => el('li', {},
       el('button', { type: 'button', class: c.id === draft.court ? 'on' : '', onclick: () => pick(c) },
         el('span', { class: 'strong' }, c.name), el('span', { class: 'muted' }, covers(c))))));
@@ -227,64 +337,100 @@ function addCase() {
       event.preventDefault();
       if (find.value.trim()) rows.find((row) => !row.hidden)?.querySelector('button').click();
     });
-    show(1, 'Which court is it in?', find, list, none);
+    show(1, 'Which court is it in?', find, list, none, el('div', { class: 'actions ends' }, el('button', { type: 'button', onclick: chooseWay }, 'Back')));
   }
 
   function writeNumber(problem) {
+    draft.caseNumber = '';
+    const { types } = court(draft.court);
+    const letters = (text) => text.toUpperCase().replace(/^\s*R\s*\//, '').replace(/[^A-Z]/g, '');
+    const listed = types.some(([printed]) => printed === draft.type);
+    const select = types.length ? el('select', { name: 'type', 'data-first': true },
+      types.map(([printed, meaning]) => el('option', { value: printed, selected: printed === draft.type }, meaning ? `${printed} · ${meaning}` : printed)),
+      el('option', { value: '', selected: Boolean(draft.type) && !listed }, 'Another type')) : null;
+    const other = input('Case type, as the court prints it', { name: 'other', maxlength: 40, value: listed ? '' : draft.type, placeholder: 'W.P.(C)', autocomplete: 'off', 'data-first': !select });
+    const typed = other.querySelector('input');
+    const sync = () => {
+      other.hidden = Boolean(select?.value);
+      typed.required = !other.hidden;
+    };
+    select?.addEventListener('change', () => { sync(); if (!other.hidden) typed.focus(); });
+    const number = el('input', { name: 'number', required: true, maxlength: 60, value: draft.number, placeholder: '1234', autocomplete: 'off' });
+    const year = el('input', { name: 'year', required: true, maxlength: 4, pattern: '(19|20)[0-9]{2}', title: 'Four digits, such as 2026', inputmode: 'numeric', value: draft.year, autocomplete: 'off' });
+    // A whole case number pasted here goes to its right places.
+    number.addEventListener('input', () => {
+      const m = /^(.*?)[\s.-]*(?:\bNos?\b\.?)?\s*(\d{1,7})\s*(?:\/|-|\bof\b)\s*((?:19|20)\d{2})\s*$/i.exec(number.value);
+      if (!m) return;
+      const [, type, n, y] = m;
+      number.value = n;
+      year.value = y;
+      if (!letters(type)) return;
+      const same = types.find(([printed, meaning]) => [letters(printed), letters(meaning)].includes(letters(type)));
+      if (select) select.value = same?.[0] ?? '';
+      typed.value = same ? '' : type.trim();
+      sync();
+    });
     const step = form({}, [
-      input('Case number', { name: 'caseNumber', required: true, maxlength: 80, value: draft.caseNumber, placeholder: 'W.P.(C) 1234/2026', autocomplete: 'off' }),
-      el('p', { class: 'hint' }, 'The type, number and year, as printed on the court’s list.'),
-      el('div', { class: 'actions ends' }, el('button', { type: 'button', onclick: chooseCourt }, 'Back'), el('button', { class: 'primary' }, 'Continue')),
-    ], async (body) => {
-      if (!/[a-z].*\d\s*(\/|-|\bof\b)\s*(19|20)\d{2}\s*$/i.test(body.caseNumber)) throw new Error('Write the type, number and year, such as W.P.(C) 1234/2026.');
-      draft.caseNumber = body.caseNumber.trim();
+      seatField(), select ? el('label', {}, 'Case type', select) : null, other,
+      el('div', { class: 'pair' }, el('label', {}, 'Number', number), el('label', {}, 'Year', year)),
+      el('p', { class: 'hint' }, 'You can also paste the whole number, such as W.P.(C) No. 445 / 2026.'),
+      ends(chooseCourt, 'Continue'),
+    ], async ({ seat = '' }) => {
+      Object.assign(draft, { seat, type: select?.value || typed.value.trim(), number: number.value.trim(), year: year.value.trim() });
+      if (!/^\d{1,7}$/.test(draft.number)) throw new Error('Write just the digits of the number, such as 1234.');
+      if (!letters(draft.type)) throw new Error('Write the case type, such as W.P.(C).');
+      draft.caseNumber = `${draft.type} ${Number(draft.number)}/${draft.year}`;
       writeDetails();
     });
-    if (problem) Object.assign(step.querySelector('.error'), { textContent: problem, hidden: false });
-    draft = { ...draft, caseNumber: '' };
-    show(2, 'What is the case number?', chosen(), step);
+    sync();
+    show(2, 'What is the case number?', chosen(), withError(step, problem));
   }
 
   function writeDetails() {
+    const { orders } = court(draft.court);
     const step = form({}, [
       input('Client or short title (optional)', { name: 'title', maxlength: 200, value: draft.title, autocomplete: 'off' }),
-      court(draft.court).orders ? input('CNR (optional)', { name: 'cnr', maxlength: 40, value: draft.cnr, placeholder: 'DLHC010123452026', autocomplete: 'off' }) : null,
-      court(draft.court).orders ? el('p', { class: 'hint' }, 'The court’s 16-character number for the case. Peshi needs it to get orders, and you can add it later.') : null,
-      el('div', { class: 'actions ends' }, el('button', { type: 'button', onclick: () => {
-        Object.assign(draft, Object.fromEntries(new FormData(step)));
-        writeNumber();
-      } }, 'Back'), el('button', { class: 'primary' }, 'Add case')),
-    ], async (body) => {
-      Object.assign(draft, body);
-      let id;
-      try {
-        ({ id } = await call('POST', '/matters', draft));
-      } catch (err) {
-        const aboutNumber = err.status === 409 || (err.status === 400 && !/CNR/.test(err.message));
-        if (!aboutNumber) throw err;
-        writeNumber(err.message);
-        return;
-      }
-      await load(true);
-      added(id);
-    });
+      orders ? input('CNR (optional)', { name: 'cnr', maxlength: 40, value: draft.cnr, placeholder: 'DLHC010123452026', autocomplete: 'off' }) : null,
+      orders ? el('p', { class: 'hint' }, 'The court’s 16-character number for the case. Peshi needs it to get orders, and you can add it later.') : null,
+      ends(() => { Object.assign(draft, Object.fromEntries(new FormData(step))); writeNumber(); }, 'Add case'),
+    ], async (body) => { Object.assign(draft, body); await save(); });
     show(3, 'Anything to add?', chosen(), step);
+  }
+
+  // Both ways end here.
+
+  async function save() {
+    let id;
+    try {
+      const { caseNumber, seat, cnr, title, searchId } = draft;
+      ({ id } = await call('POST', '/matters', { court: draft.court, caseNumber, seat, cnr, title, ...(searchId ? { searchId } : {}) }));
+    } catch (err) {
+      const aboutNumber = err.status === 409 || (err.status === 400 && !/CNR/.test(err.message));
+      if (!aboutNumber || !draft.number) throw err;
+      return writeNumber(err.message);
+    }
+    // The court has already answered for this case, so its orders need no second captcha.
+    if (draft.orders) search = { matterId: id, searchId: draft.searchId, orders: draft.orders, error: null };
+    await load(true);
+    return added(id);
   }
 
   function added(id) {
     const next = state.hearings.find((h) => h.matter_id === id);
     const text = next ? `It is listed ${relativeDay(next.list_date)}: ${[roomName(next.court_room), `Item ${next.item_no}`].filter(Boolean).join(', ')}.`
       : court(draft.court).causeList ? 'It is not on the lists read so far. Peshi checks twice a day and shows it here when it is.'
-        : 'This court’s cause list is not read yet. You can keep notes, a next date and orders in the case.';
-    show(0, 'Case added.', chosen(), el('p', {}, text),
+        : 'Peshi cannot read this court’s cause lists. You can keep notes, a next date and orders in the case.';
+    const { unread } = court(draft.court);
+    show(0, 'Case added.', chosen(), el('p', {}, text), unread && (!unread.seat || unread.seat === draft.seat) ? unreadNote(court(draft.court)) : null,
+      draft.orders?.length ? el('p', { class: 'after' }, `The court has ${plural(draft.orders.length, 'order')}. Open the case to read or save them.`) : null,
       el('div', { class: 'actions ends' },
-        el('button', { type: 'button', onclick: () => { draft = { court: '', caseNumber: '', cnr: '', title: '' }; chooseCourt(); } }, 'Add another'),
+        el('button', { type: 'button', onclick: chooseWay }, 'Add another'),
         el('button', { type: 'button', class: 'primary', onclick: () => { dialog.close(); location.hash = `#/cases/${id}`; } }, 'Open case')));
   }
 
   dialog.addEventListener('close', () => { dialog.replaceChildren(); void route(); }, { once: true });
   dialog.showModal();
-  chooseCourt();
+  chooseWay();
 }
 $('add-case').addEventListener('click', addCase);
 
@@ -362,13 +508,24 @@ function ordersPanel(m, reload) {
 }
 
 function historyPanel(m) {
+  const { causeList, unread } = court(m.court);
+  const last = state.lists.find((l) => l.court === m.court)?.checkedAt;
+  const covered = causeList && !(unread && m.caseNumber.endsWith(unread.seat));
   return panel('Listings',
     m.history.length ? el('ul', { class: 'rows' }, m.history.map((h) => el('li', {},
       el('div', {},
         el('p', { class: 'strong' }, [shortDay(h.list_date), roomName(h.court_room), `Item ${h.item_no}`].filter(Boolean).join(' · ')),
         el('p', { class: 'muted' }, [h.judges, h.stage, h.list_title].filter(Boolean).join(' · '))),
-      h.list_date >= state.today ? external(h.url, 'PDF', { class: 'button small' }) : null)))
-      : el('p', { class: 'muted' }, court(m.court).causeList ? 'Not on a list since you added it. Listings are kept here from now on.' : 'This court’s cause list is not read yet.'));
+      h.list_date >= state.today ? external(h.url, isFile(h.url) ? 'PDF' : 'Court’s page', { class: 'button small' }) : null)))
+      : el('p', { class: 'muted' }, covered ? 'Not on a list since you added it. Listings are kept here from now on.' : 'Peshi cannot watch the lists for this case.'),
+    covered ? null : unreadNote(court(m.court)),
+    covered && !m.archived ? el('div', { class: 'actions after' }, el('button', { type: 'button', onclick: act(async (button) => {
+      button.textContent = 'Reading the court’s lists…';
+      const here = location.hash;
+      const read = await readNow(m.court).finally(() => { button.textContent = 'Check now'; });
+      if (!read) say(button, 'Checked minutes ago');
+      else if (location.hash === here) await route();
+    }) }, 'Check now'), el('span', { class: 'muted' }, last ? `Checked ${time(last)}` : '')) : null);
 }
 
 function detailsPanel(m, reload) {
